@@ -1,2 +1,2 @@
-# Zephyrrr
-Fault Diagnosis Agent
+# LocalAgent
+Local Reasoning Agent using LangChain + Ollama
