@@ -1,16 +1,14 @@
 from datetime import datetime
 from langchain.tools import tool
-from utils.spinner import Spinner
 
 @tool
 def get_current_date():
     """Returns the current date as a string in YYYY-MM-DD format."""
-    s = Spinner("Running get_current_date…")
-    s.start()
+    print("Running get_current_date…")
     try:
         res = datetime.now().strftime("%Y-%m-%d")
-        s.stop(success=True)
+        print("✓ get_current_date completed")
         return res
     except Exception:
-        s.stop(success=False)
+        print("✗ get_current_date failed")
         raise

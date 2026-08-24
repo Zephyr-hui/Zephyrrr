@@ -2,7 +2,6 @@ import os
 from langchain.tools import tool
 from datetime import datetime
 from pathlib import Path
-from utils.spinner import Spinner
 
 
 def _detect_project_root() -> Path:
@@ -31,8 +30,7 @@ def save_md_plus(content: str, filename: str = None) -> str:
     If the file doesn't exist, it is created automatically.
     Each call adds a timestamped section so multiple runs can build one long report.
     """
-    s = Spinner("Running save_md_plus…")
-    s.start()
+    print("Running save_md_plus…")
     try:
         override_dir = os.getenv("LOCALAGENT_OUTPUT_DIR")
         if override_dir:
@@ -59,9 +57,9 @@ def save_md_plus(content: str, filename: str = None) -> str:
         with open(file_path, "a", encoding="utf-8") as f:
             f.write(section)
 
-        s.stop(success=True)
+        print("✓ save_md_plus completed")
         return f"Markdown segment appended: {file_path.resolve()}"
 
     except Exception as e:
-        s.stop(success=False)
+        print("✗ save_md_plus failed")
         return f"Error appending markdown: {e}"

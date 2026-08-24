@@ -1,26 +1,51 @@
-from langchain_ollama import ChatOllama
+import os
+
+from dotenv import load_dotenv
+from langchain_deepseek import ChatDeepSeek
 from langchain.tools import tool
-from utils.spinner import Spinner
+
+
+load_dotenv()
 
 @tool
 def summarize_text(text: str) -> str:
     """
-    Summarizes a given text using the local Ollama LLM.
-    Useful for summarizing research reports, markdowns, or long notes.
+    Summarize long text into clear, structured Markdown while
+    preserving important facts and conclusions.
     """
-    s = Spinner("Running summarize_text…")
-    s.start()
+    print("Running summarize_text…")
+
     try:
-        llm = ChatOllama(model="gpt-oss:120b-cloud", temperature=0.7)
+        model_name = os.getenv("DEEPSEEK_MODEL")
+
+        if not model_name:
+            raise ValueError("DEEPSEEK_MODEL is not set in .env")
+
+        llm = ChatDeepSeek(
+            model=model_name,
+            temperature=0.3
+        )
+
+        llm = ChatDeepSeek(model=model_name, temperature=0.3)
         prompt = (
-            "Summarize the following text in clear, structured Markdown format. "
-            "Keep all essential details, and include a 'Key Takeaway' section at the end:\n\n"
+            "Summarize the following text in clear, structured Markdown. "
+            "Preserve important facts, evidence, and conclusions. "
+            "End with a short 'Key Takeaway' section.\n\n"
             f"{text}"
         )
+
         summary = llm.invoke(prompt)
-        s.stop(success=True)
-        return summary.content if hasattr(summary, "content") else summary
+
+        print("✓ summarize_text completed")
+
+        content = summary.content
+
+        if isinstance(content, str):
+            return content
+
+        return str(content)
+    
     except Exception as e:
-        s.stop(success=False)
+        print("✗ summarize_text failed")
         return f"Summarization error: {str(e)}"
     

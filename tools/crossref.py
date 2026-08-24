@@ -1,5 +1,4 @@
 from langchain.tools import tool
-from utils.spinner import Spinner
 import os
 import requests
 
@@ -49,8 +48,7 @@ def crossref_search(query: str) -> str:
 
     Returns: Markdown list of top results with title, year, DOI, URL.
     """
-    s = Spinner("Running crossref_search…")
-    s.start()
+    print("Running crossref_search…")
     try:
         clean_q, params = _parse_query_and_params(query)
         rows = int(params.get("rows", 10))
@@ -70,7 +68,7 @@ def crossref_search(query: str) -> str:
         items = data.get("message", {}).get("items", [])
 
         if not items:
-            s.stop(success=True)
+            print("✓ crossref_search completed")
             return "No results from Crossref."
 
         lines = ["### Crossref Results"]
@@ -84,8 +82,8 @@ def crossref_search(query: str) -> str:
             url_item = (it.get("URL") or (f"https://doi.org/{doi}" if doi else "")).strip()
             lines.append(f"{i}. {title} ({year if year else 'n/a'}) — DOI: {doi} — {url_item}")
 
-        s.stop(success=True)
+        print("✓ crossref_search completed")
         return "\n".join(lines)
     except Exception as e:
-        s.stop(success=False)
+        print("✗ crossref_search failed")
         return f"Crossref Error: {e}"
