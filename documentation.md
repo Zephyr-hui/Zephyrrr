@@ -22,11 +22,11 @@ The agent produces a Markdown answer. The terminal renders this Markdown so it i
 2. When you type a question, the agent decides which tools to call and in what order.
 3. The tools return data. The agent composes a final Markdown answer.
 4. The final Markdown is rendered in the terminal with an orange border using the Rich library. If Rich is not available, it prints plain text.
-5. Throughout execution, a small spinner shows progress in the terminal for the agent and each tool.
+5. During tool execution, plain terminal messages show when a task starts and whether it completes or fails.
 
 ## 3. Code structure
 
-- `agent.py` — program entry point. Creates the LangChain agent, configures tools, shows a spinner during reasoning, and renders the final Markdown.
+- `agent.py` — program entry point. Creates the LangChain agent, configures tools, and renders the final Markdown.
 - `prompts/research_prompt.py` — the system prompt that describes how the agent should work.
 - `tools/` — individual tools the agent can call:
   - `wiki.py` — Wikipedia summary
@@ -46,7 +46,6 @@ The agent produces a Markdown answer. The terminal renders this Markdown so it i
   - `summarize_text.py` — summarize long text using the local model
 - `retriever.py` — functions to store and retrieve text from a local ChromaDB using Ollama embeddings.
 - `store/chromadb.py` — sets up a persistent ChromaDB collection in `./chromadb_store`.
-- `utils/spinner.py` — prints a small spinner line while a task runs, then a success or failure mark with duration.
 - `utils/markdown_render.py` — renders Markdown in the terminal using Rich with an orange border. Falls back to plain printing when Rich is not installed.
 - `tests/` — small tests for math, wiki, duckduckgo, arxiv, and AskNews.
 
@@ -214,8 +213,8 @@ Some tests reach external services and may take time or fail without an internet
   - Edit `agent.py` and set `ChatOllama(model="...")` to a model that is already pulled on your machine.
 - Remove a tool
   - Remove the corresponding import and remove it from the `tools=[...]` list in `agent.py`.
-- Adjust the spinner text or color
-  - Edit `utils/spinner.py`. The color codes and frames are defined at the top of the file.
+- Adjust tool progress messages
+  - Edit the `print` calls in the corresponding tool module.
 - Adjust the Markdown theme or border
 
   - Edit `utils/markdown_render.py`. The color theme and panel style are defined in `_get_console()` and in the `Panel(...)` call.
@@ -273,7 +272,6 @@ LocalAgent/
 ├─ store/
 │  └─ chromadb.py
 ├─ utils/
-│  ├─ spinner.py
 │  └─ markdown_render.py
 ├─ chromadb_store/    # created at runtime
 └─ tests/
@@ -301,7 +299,7 @@ Yes. Remove the AskNews import and remove the tool from the `tools=[...]` list i
 Install `rich` and make sure your virtual environment is active. If Rich is missing, the app prints plain text instead.
 
 **Where are errors printed?**  
-Each tool returns a short error message string on failure. The spinner line shows a failure mark and duration. Check the terminal output.
+Each tool returns a short error message string on failure. A plain terminal message also shows that the task failed.
 
 ---
 

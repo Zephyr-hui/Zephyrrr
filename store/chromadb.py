@@ -1,11 +1,19 @@
 import os
 import chromadb
-from chromadb.config import Settings
+from pathlib import Path
 
-PERSIST_DIR = "./chromadb_store"
-os.makedirs(PERSIST_DIR, exist_ok=True)
+LOCALAGENT_ROOT = Path(__file__).resolve().parent.parent
 
-chroma_client = chromadb.PersistentClient(path=PERSIST_DIR)
+PERSIST_DIR = (
+    LOCALAGENT_ROOT / "chromadb_store"
+).resolve()
+
+PERSIST_DIR.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+chroma_client = chromadb.PersistentClient(path=str(PERSIST_DIR))
 
 
 collection = chroma_client.get_or_create_collection(name="kurama_research")

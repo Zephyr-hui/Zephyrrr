@@ -2,7 +2,6 @@ import os
 from langchain.tools import tool
 from datetime import datetime
 from pathlib import Path
-from utils.spinner import Spinner
 
 
 def _detect_project_root() -> Path:
@@ -39,8 +38,7 @@ def save_md_locally(content: str, filename: str = None) -> str:
     Save the given markdown content into a structured local directory (./LocalStore).
     If no filename is provided, generates one automatically with a timestamp.
     """
-    s = Spinner("Running save_md_locally…")
-    s.start()
+    print("Running save_md_locally…")
     try:
         # Allow override via env var for fully explicit control
         override_dir = os.getenv("LOCALAGENT_OUTPUT_DIR")
@@ -67,9 +65,9 @@ def save_md_locally(content: str, filename: str = None) -> str:
             f.write(content.strip() + "\n")
         tmp_path.replace(file_path)
 
-        s.stop(success=True)
+        print("✓ save_md_locally completed")
         return f"Markdown saved successfully: {file_path.resolve()}"
 
     except Exception as e:
-        s.stop(success=False)
+        print("✗ save_md_locally failed")
         return f"Error saving markdown content: {str(e)}"

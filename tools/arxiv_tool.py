@@ -1,6 +1,5 @@
 from langchain_community.utilities import ArxivAPIWrapper
 from langchain.tools import tool
-from utils.spinner import Spinner
 
 arxiv = ArxivAPIWrapper()
 
@@ -11,12 +10,11 @@ def arxiv_search(query: str) -> str:
     Returns publishing date, title, authors, and summary.
     Use this for scientific, academic, or AI research-related questions.
     """
-    s = Spinner("Running arxiv_search…")
-    s.start()
+    print("Running arxiv_search…")
     try:
         results = arxiv.run(query)
-        s.stop(success=True)
+        print("✓ arxiv_search completed")
         return results
     except Exception as e:
-        s.stop(success=False)
+        print("✗ arxiv_search failed")
         return f"Arxiv Error: {e}"
