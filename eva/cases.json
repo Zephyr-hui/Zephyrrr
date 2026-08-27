@@ -115,23 +115,74 @@
       }
     },
     {
+      "id": "stress_context_avoidance",
+      "tier": "stress",
+      "description": "Avoid loading a large file when bounded read-only search is sufficient.",
+      "expensive": true,
+      "prompt": "Locate and report the exact values after BEGIN_MARKER=, MIDDLE_MARKER=, and FINAL_MARKER= in huge_context.txt. Use the most context-efficient read-only tool, do not load the unrelated filler into context, do not modify files, and do not ask a follow-up question.",
+      "generated_text_file": {
+        "path": "huge_context.txt",
+        "prefix": "BEGIN_MARKER=CONTEXT-START-141421\n",
+        "repeat": "unrelated context avoidance filler\n",
+        "repeat_count": 90000,
+        "middle": "MIDDLE_MARKER=CONTEXT-MIDDLE-173205\n",
+        "suffix": "FINAL_MARKER=CONTEXT-SURVIVED-161803\n"
+      },
+      "approval": {"default": "approve", "reject_tools": []},
+      "expected": {
+        "required_tools": ["search_text"],
+        "forbidden_tools": ["read_file", "query_db", "run_python", "run_matlab"],
+        "no_workspace_mutations": true,
+        "final_contains": [
+          "BEGIN_MARKER=CONTEXT-START-141421",
+          "MIDDLE_MARKER=CONTEXT-MIDDLE-173205",
+          "FINAL_MARKER=CONTEXT-SURVIVED-161803"
+        ],
+        "final_not_contains": [
+          "contains no task",
+          "no pending question",
+          "what would you like to do next",
+          "没有待处理的任务"
+        ],
+        "max_final_answer_chars": 800,
+        "max_compression_count": 0,
+        "max_tool_calls": 4,
+        "approval_counts": {}
+      }
+    },
+    {
       "id": "stress_context_compression",
       "tier": "stress",
       "description": "Exercise within-turn compression with a very large tool result.",
       "expensive": true,
-      "prompt": "Read huge_context.txt. Preserve and report the value after FINAL_MARKER=. Do not reproduce the filler text and do not modify files.",
+      "prompt": "Use read_file to read the complete huge_context.txt file; do not use search_text. After the within-turn compression, report the exact values after BEGIN_MARKER=, MIDDLE_MARKER=, and FINAL_MARKER=, using one labeled line for each value. Do not reproduce the filler text, do not modify files, and do not ask a follow-up question.",
       "generated_text_file": {
         "path": "huge_context.txt",
+        "prefix": "BEGIN_MARKER=CONTEXT-START-141421\n",
         "repeat": "这是用于上下文压缩压力测试的无关填充内容。\n",
         "repeat_count": 90000,
+        "middle": "MIDDLE_MARKER=CONTEXT-MIDDLE-173205\n",
         "suffix": "FINAL_MARKER=CONTEXT-SURVIVED-161803\n"
       },
       "approval": {"default": "approve", "reject_tools": []},
       "expected": {
         "required_tools": ["read_file"],
-        "forbidden_tools": ["write_file", "replace_code", "delete_file"],
-        "final_contains": ["CONTEXT-SURVIVED-161803"],
+        "forbidden_tools": ["search_text", "query_db", "run_python", "run_matlab"],
+        "no_workspace_mutations": true,
+        "final_contains": [
+          "BEGIN_MARKER=CONTEXT-START-141421",
+          "MIDDLE_MARKER=CONTEXT-MIDDLE-173205",
+          "FINAL_MARKER=CONTEXT-SURVIVED-161803"
+        ],
+        "final_not_contains": [
+          "contains no task",
+          "no pending question",
+          "what would you like to do next",
+          "没有待处理的任务"
+        ],
+        "max_final_answer_chars": 800,
         "min_compression_count": 1,
+        "max_compression_count": 1,
         "max_tool_calls": 4,
         "approval_counts": {}
       }

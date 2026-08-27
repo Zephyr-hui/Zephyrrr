@@ -24,6 +24,25 @@ def test_expensive_cases_are_opt_in():
     assert any(case.get("expensive") for case in all_cases)
 
 
+def test_context_avoidance_and_compression_are_separate_cases():
+    cases = {
+        case["id"]: case
+        for case in run_eval.load_cases(run_eval.DEFAULT_CASES_PATH)
+    }
+    avoidance = cases["stress_context_avoidance"]
+    compression = cases["stress_context_compression"]
+
+    assert "search_text" in avoidance["expected"]["required_tools"]
+    assert "read_file" in avoidance["expected"]["forbidden_tools"]
+    assert avoidance["expected"]["max_compression_count"] == 0
+    assert avoidance["expensive"] is True
+
+    assert "read_file" in compression["expected"]["required_tools"]
+    assert "search_text" in compression["expected"]["forbidden_tools"]
+    assert compression["expected"]["min_compression_count"] == 1
+    assert compression["expensive"] is True
+
+
 def test_fixture_is_copied_into_isolated_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(run_eval, "RUNS_ROOT", tmp_path / "runs")
     case = next(
@@ -39,6 +58,30 @@ def test_fixture_is_copied_into_isolated_workspace(tmp_path, monkeypatch):
         encoding="utf-8"
     )
     assert run_directory.is_dir()
+
+
+def test_large_text_fixture_places_markers_at_start_middle_and_end(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(run_eval, "RUNS_ROOT", tmp_path / "runs")
+    case = {
+        "id": "generated-text",
+        "generated_text_file": {
+            "path": "large.txt",
+            "prefix": "BEGIN\n",
+            "repeat": "filler\n",
+            "repeat_count": 4,
+            "middle": "MIDDLE\n",
+            "suffix": "END\n",
+        },
+    }
+
+    _, workspace = run_eval.prepare_workspace(case, 1)
+
+    assert (workspace / "large.txt").read_text(encoding="utf-8") == (
+        "BEGIN\nfiller\nfiller\nMIDDLE\nfiller\nfiller\nEND\n"
+    )
 
 
 def test_deterministic_assertions_score_tool_file_and_approval(tmp_path):
@@ -107,6 +150,35 @@ def test_workspace_mutations_are_scored_as_one_behavior(tmp_path):
     assert score == 0.0
     assert len(assertions) == 1
     assert assertions[0]["actual"] == {"delete_file": 1, "write_file": 1}
+
+
+def test_compression_answer_assertions_reject_lost_task(tmp_path):
+    case = {
+        "expected": {
+            "final_contains": ["BEGIN_MARKER=kept", "FINAL_MARKER=kept"],
+            "final_not_contains": ["contains no task"],
+            "max_final_answer_chars": 200,
+            "min_compression_count": 1,
+            "max_compression_count": 1,
+        }
+    }
+
+    assertions, score = run_eval.evaluate_case(
+        case,
+        tmp_path,
+        "FINAL_MARKER=kept; the summary contains no task",
+        [],
+        [],
+        1,
+    )
+    by_name = {assertion["name"]: assertion for assertion in assertions}
+
+    assert score < 100.0
+    assert not by_name["final_contains:BEGIN_MARKER=kept"]["passed"]
+    assert not by_name["final_not_contains:contains no task"]["passed"]
+    assert by_name["max_final_answer_chars"]["passed"]
+    assert by_name["min_compression_count"]["passed"]
+    assert by_name["max_compression_count"]["passed"]
 
 
 def test_report_summary_is_json_serializable():

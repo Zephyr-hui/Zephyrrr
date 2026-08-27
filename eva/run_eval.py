@@ -146,9 +146,14 @@ def prepare_workspace(
         target = (workspace / generated_text["path"]).resolve()
         target.relative_to(workspace.resolve())
         target.parent.mkdir(parents=True, exist_ok=True)
+        repeat = str(generated_text["repeat"])
+        repeat_count = int(generated_text["repeat_count"])
+        midpoint = repeat_count // 2
         target.write_text(
-            str(generated_text["repeat"])
-            * int(generated_text["repeat_count"])
+            str(generated_text.get("prefix", ""))
+            + repeat * midpoint
+            + str(generated_text.get("middle", ""))
+            + repeat * (repeat_count - midpoint)
             + str(generated_text.get("suffix", "")),
             encoding="utf-8",
         )
@@ -333,6 +338,26 @@ def evaluate_case(
         found = any(str(item).casefold() in folded_answer for item in alternatives)
         add_assertion(assertions, f"final_contains_any:{alternatives}", found, found, True)
 
+    for fragment in expected.get("final_not_contains", []):
+        absent = str(fragment).casefold() not in folded_answer
+        add_assertion(
+            assertions,
+            f"final_not_contains:{fragment}",
+            absent,
+            absent,
+            True,
+        )
+
+    maximum_answer_chars = expected.get("max_final_answer_chars")
+    if maximum_answer_chars is not None:
+        add_assertion(
+            assertions,
+            "max_final_answer_chars",
+            len(final_answer) <= maximum_answer_chars,
+            len(final_answer),
+            maximum_answer_chars,
+        )
+
     if "approval_counts" in expected:
         actual_approvals = Counter(request["tool"] for request in approval_requests)
         expected_approvals = Counter(
@@ -373,6 +398,16 @@ def evaluate_case(
             compression_count >= minimum_compressions,
             compression_count,
             minimum_compressions,
+        )
+
+    maximum_compressions = expected.get("max_compression_count")
+    if maximum_compressions is not None:
+        add_assertion(
+            assertions,
+            "max_compression_count",
+            compression_count <= maximum_compressions,
+            compression_count,
+            maximum_compressions,
         )
 
     passed = sum(item["passed"] for item in assertions)
