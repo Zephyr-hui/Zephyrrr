@@ -44,10 +44,11 @@ python -m eva.run_eval --tier composite --repeat 3 --label baseline-v1
 python -m eva.run_eval --tier stress --repeat 3 --label baseline-v1
 ```
 
-The context-compression case is intentionally expensive and is skipped unless
-explicitly enabled:
+The context-avoidance and context-compression cases both generate a large
+fixture and are skipped unless explicitly enabled. Run them independently:
 
 ```powershell
+python -m eva.run_eval --case stress_context_avoidance --include-expensive --label avoidance-v1
 python -m eva.run_eval --case stress_context_compression --include-expensive --label compression-v1
 ```
 
