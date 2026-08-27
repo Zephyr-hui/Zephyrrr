@@ -1,5 +1,5 @@
 from sentence_transformers import SentenceTransformer
-from store.chromadb import collection
+from store import chromadb as chroma_store
 from langchain.tools import tool
 import uuid
 
@@ -29,7 +29,7 @@ def add_to_db(text: str, metadata: dict | None = None):
         doc_id = str(uuid.uuid4())
         embedding = embed_text(text)
 
-        collection.add(
+        chroma_store.collection.add(
             ids=[doc_id],
             embeddings=[embedding],
             documents=[text],
@@ -54,7 +54,7 @@ def query_db(query: str, top_k: int = 3):
     try:
         embedding = embed_text(query)
 
-        results = collection.query(
+        results = chroma_store.collection.query(
             query_embeddings=[embedding],
             n_results=top_k
         )
