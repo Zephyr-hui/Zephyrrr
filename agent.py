@@ -1,9 +1,17 @@
-from typing import Any, cast as type_cast
+import os
+import uuid
+from collections.abc import Callable
+from typing import Any, Literal
+
+# Hugging Face safely falls back to regular cache copies on Windows systems
+# without symlink support. Hide only that non-actionable cache warning.
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
 from langchain_deepseek import ChatDeepSeek
 from langchain.agents import create_agent
-from langchain_core.runnables import RunnableConfig
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
-from sqlalchemy import cast
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, InputAgentState
+from langchain_core.messages import AnyMessage, HumanMessage
 from tools.wiki import wiki_search
 from tools.math import smart_math
 from tools.arxiv_tool import arxiv_search
@@ -11,223 +19,327 @@ from tools.duckduckgo import duck_duck_go_search, duck_duck_go_search_results
 from tools.getDate import get_current_date
 from tools.save_md import save_md_locally
 from tools.summarize_text import summarize_text
-from tools.save_md_plus import save_md_plus
 from tools.crossref import crossref_search
-from tools.file_tools import list_files, read_file, write_file, replace_code, make_directory , run_python
+from tools.file_tools import (
+    delete_file,
+    list_files,
+    make_directory,
+    read_file,
+    read_pdf,
+    replace_code,
+    run_python,
+    search_text,
+    write_file,
+)
 from tools.matlab_tools import run_matlab
 from tools.ieee_xplore import ieee_xplore_search
 from retriever import add_to_db,query_db
 from prompts.research_prompt import KURAMA_RESEARCH_PROMPT_GENERIC
 from dotenv import load_dotenv
-import os
 import time
 from utils.markdown_render import render_markdown
 from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
 from pyfiglet import Figlet
+from langgraph.checkpoint.memory import InMemorySaver
+from utils.memory_middleware import TokenSafeSummarizationMiddleware
+from utils.token_counter import DeepSeekTokenCounter
+
+load_dotenv()
+
+
+def auto_approve_file_changes() -> bool:
+    value = os.getenv(
+        "AUTO_APPROVE_FILE_CHANGES",
+        "false"
+    )
+
+    return value.strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "y",
+        "on",
+    }
+
+
+model_name = os.getenv("DEEPSEEK_MODEL")
+
+if not model_name:
+    raise ValueError("DEEPSEEK_MODEL is not set in .env")
+
+llm = ChatDeepSeek(
+    model=model_name,
+    temperature=0.3
+)
+
+summary_llm = ChatDeepSeek(
+    model=model_name,
+    temperature=0.1,
+    max_tokens=16_000,
+)
+
+AGENT_TOOLS = [
+    list_files,
+    search_text,
+    read_file,
+    read_pdf,
+    write_file,
+    delete_file,
+    replace_code,
+    make_directory,
+    run_python,
+    run_matlab,
+    wiki_search,
+    smart_math,
+    duck_duck_go_search,
+    duck_duck_go_search_results,
+    arxiv_search,
+    crossref_search,
+    ieee_xplore_search,
+    add_to_db,
+    query_db,
+    get_current_date,
+    save_md_locally,
+    summarize_text,
+]
+
+# DeepSeek V4 supports a 1M-token context. Compress before each model call at
+# 800k, retain the newest 100k, and cap the summarizer's own input at 750k so
+# one exceptionally large tool result cannot overflow the compression request.
+HISTORY_TOKEN_LIMIT = 800_000
+HISTORY_TOKENS_TO_KEEP = 100_000
+SUMMARY_INPUT_TOKEN_LIMIT = 750_000
+
+MEMORY_SUMMARY_PROMPT = """
+Convert the Agent conversation below into durable working memory. The summary
+will replace the older messages, so preserve the user's goals and constraints,
+important conclusions, inspected or modified files, code changes, meaningful
+tool calls and results, errors and verification results, decisions already
+made, and unfinished work with concrete next steps. Remove conversational
+filler. Respond only with the compact working memory.
+
+Messages to summarize:
+{messages}
+"""
+
+exact_token_counter = DeepSeekTokenCounter(
+    AGENT_TOOLS,
+    system_prompt=KURAMA_RESEARCH_PROMPT_GENERIC,
+)
+
+middleware: list[AgentMiddleware[Any, Any, Any]] = [
+    TokenSafeSummarizationMiddleware(
+        model=summary_llm,
+        trigger=("tokens", HISTORY_TOKEN_LIMIT),
+        keep=("tokens", HISTORY_TOKENS_TO_KEEP),
+        exact_counter=exact_token_counter,
+        summary_prompt=MEMORY_SUMMARY_PROMPT,
+        trim_tokens_to_summarize=SUMMARY_INPUT_TOKEN_LIMIT,
+    )
+]
+
+if not auto_approve_file_changes():
+
+    middleware.append(
+        HumanInTheLoopMiddleware(
+            interrupt_on={
+                "make_directory": {
+                    "allowed_decisions": [
+                        "approve",
+                        "reject",
+                    ]
+                },
+
+                "write_file": {
+                    "allowed_decisions": [
+                        "approve",
+                        "reject",
+                    ]
+                },
+
+                "delete_file": {
+                    "allowed_decisions": [
+                        "approve",
+                        "reject",
+                    ]
+                },
+
+                "replace_code": {
+                    "allowed_decisions": [
+                        "approve",
+                        "reject",
+                    ]
+                },
+
+                "run_python": {
+                    "allowed_decisions": [
+                        "approve",
+                        "reject",
+                    ]
+                },
+
+                "run_matlab": {
+                    "allowed_decisions": [
+                        "approve",
+                        "reject",
+                    ]
+                },
+            },
+
+            description_prefix=(
+                "Workspace modification or code execution "
+                "requires approval"
+            ),
+        )
+    )
+
+checkpointer = InMemorySaver()
+
+agent = create_agent(
+    model=llm,
+    tools=AGENT_TOOLS,
+    system_prompt=KURAMA_RESEARCH_PROMPT_GENERIC,
+    middleware=middleware,
+    checkpointer=checkpointer,
+)
+
+# ============================================================
+# Conversation memory settings
+# ============================================================
+
+RECURSION_LIMIT = 1000
+
+def render_answer(final):
+    """
+    Render one assistant answer in the terminal.
+    """
+
+    try:
+        print()
+        render_markdown(
+            final,
+            title="🦊 Kurama Research Report"
+        )
+
+    except Exception:
+        print("\n🦊 Kurama | Answer:\n")
+        print(final)
+
+
+ApprovalDecision = Literal["approve", "reject"]
+ApprovalDecisionProvider = Callable[[dict], ApprovalDecision]
+
+
+def run_agent_with_approvals(
+    agent_input: InputAgentState,
+    thread_id: str,
+    activity_events: list[dict],
+    approved_tools: list[str],
+    decision_provider: ApprovalDecisionProvider,
+    *,
+    tags: list[str] | None = None,
+) -> tuple[list[AnyMessage], list[dict], list[str]]:
+    """Run one headless graph segment and resolve approval interrupts."""
+
+    from gradio_app.callbacks import (
+        approve_cached_actions,
+        create_pending_approval,
+        mark_approved_as_running,
+        record_approval_decision,
+        run_agent,
+    )
+
+    latest_messages, interrupt, activity_events = run_agent(
+        agent_input,
+        thread_id,
+        activity_events,
+        tags=tags or ["agent", "local"],
+    )
+
+    while interrupt:
+        pending = create_pending_approval(
+            thread_id,
+            interrupt,
+            approved_tools,
+        )
+
+        while not approve_cached_actions(
+            pending,
+            activity_events,
+        ):
+            action = pending["actions"][pending["index"]]
+            decision_type = decision_provider(action)
+            record_approval_decision(
+                pending,
+                decision_type,
+                activity_events,
+            )
+
+        approved_tools = list(
+            pending.get("approved_tools", [])
+        )
+        mark_approved_as_running(activity_events)
+        latest_messages, interrupt, activity_events = run_agent(
+            Command(
+                resume={
+                    "decisions": pending["decisions"],
+                }
+            ),
+            thread_id,
+            activity_events,
+            tags=tags or ["agent", "local"],
+        )
+
+    return latest_messages, activity_events, approved_tools
+
+
+def run_cli_agent_with_approvals(
+    agent_input: InputAgentState,
+    thread_id: str,
+    activity_events: list[dict],
+    approved_tools: list[str],
+) -> tuple[list[AnyMessage], list[dict], list[str]]:
+    """Run one CLI graph segment using interactive approval decisions."""
+
+    from gradio_app.callbacks import (
+        action_arguments,
+        protected_action_name,
+    )
+
+    def prompt_for_decision(action: dict) -> ApprovalDecision:
+        tool_name = protected_action_name(action)
+        target = (
+            action_arguments(action).get("path")
+            or "Not specified"
+        )
+        print(
+            "\nTool operation requires approval"
+            f"\nTool: {tool_name}"
+            f"\nTarget: {target}"
+        )
+        choice = input("Approve this operation? [y/N]: ").strip().lower()
+        return "approve" if choice == "y" else "reject"
+
+    return run_agent_with_approvals(
+        agent_input,
+        thread_id,
+        activity_events,
+        approved_tools,
+        prompt_for_decision,
+        tags=["cli", "local"],
+    )
 
 def main():
-    load_dotenv()
 
     f = Figlet(font='standard')
     print(f.renderText('Kurama v 1.3'))
-    
-    model_name = os.getenv("DEEPSEEK_MODEL")
-    
-    if not model_name:
-        raise ValueError("DEEPSEEK_MODEL is not set in .env")
-    
-    llm = ChatDeepSeek(
-        model=model_name,
-        temperature=0.3
-    )
-
-    recursion_limit = 100
-
-    config = RunnableConfig(tags=["debug", "local"], recursion_limit=recursion_limit)
-
-    agent = create_agent(
-        model=llm,
-        tools=[
-            list_files,
-            read_file,
-            write_file,
-            replace_code,
-            make_directory,
-            run_python,
-            run_matlab,
-            wiki_search,
-            smart_math,
-            duck_duck_go_search,
-            duck_duck_go_search_results,
-            arxiv_search,
-            crossref_search,
-            ieee_xplore_search,
-
-            add_to_db,
-            query_db,
-            
-            get_current_date,
-            save_md_locally,
-            summarize_text,
-        ],
-        system_prompt=KURAMA_RESEARCH_PROMPT_GENERIC
-    )
-
-
-    # ============================================================
-    # Conversation memory settings
-    # ============================================================
-
-    RECURSION_LIMIT = 1000
-
-    # Rough character limit for conversation history.
-    # If exceeded, summarize_text will compress the history.
-    HISTORY_CHAR_LIMIT = 50_000
-
-
-    def message_to_text(message) -> str:
-        """
-        Convert a LangChain message into readable text.
-
-        Tool calls and tool results are also included so that they
-        can be preserved when conversation history is summarized.
-        """
-
-        # Support both dict messages and LangChain message objects.
-        if isinstance(message, dict):
-            role = message.get("role", "unknown")
-            content = message.get("content", "")
-            tool_calls = message.get("tool_calls", None)
-            name = message.get("name", None)
-
-        else:
-            role = getattr(message, "type", message.__class__.__name__)
-            content = getattr(message, "content", "")
-            tool_calls = getattr(message, "tool_calls", None)
-            name = getattr(message, "name", None)
-
-        parts = [f"[{role}]"]
-
-        if name:
-            parts.append(f"Tool name: {name}")
-
-        if content:
-            parts.append(str(content))
-
-        if tool_calls:
-            parts.append(f"Tool calls: {tool_calls}")
-
-        return "\n".join(parts)
-
-
-    def history_to_text(messages) -> str:
-        """
-        Convert the complete conversation history into text that can
-        be passed to summarize_text.
-        """
-
-        return "\n\n".join(
-            message_to_text(message)
-            for message in messages
-        )
-
-
-    def compress_history(messages, force: bool = False):
-        """
-        Compress conversation history when it becomes too long.
-
-        The summary preserves:
-        - user goals and constraints
-        - previous assistant conclusions
-        - files that were inspected or modified
-        - tool calls and important tool results
-        - errors and verification results
-        - unfinished tasks
-
-        Returns a new compact message history.
-        """
-
-        history_text = history_to_text(messages)
-
-        if not force and len(history_text) <= HISTORY_CHAR_LIMIT:
-            return messages
-
-        print(
-            f"\nConversation history is large "
-            f"({len(history_text)} characters). Compressing memory..."
-        )
-
-        summary_prompt = f"""
-    Summarize the following Agent conversation into durable working memory.
-
-    This summary will replace the original conversation history, so preserve
-    all information needed to continue the work correctly.
-
-    You must preserve:
-
-    1. The user's goals, requirements, preferences, and constraints.
-    2. Important conclusions already reached.
-    3. Files that were read, created, or modified.
-    4. Important code modifications.
-    5. Every important tool call and its result.
-    6. Execution results, exit codes, errors, and debugging conclusions.
-    7. Important search/research results.
-    8. The current unfinished task and what should happen next.
-    9. Any decisions that should not be repeated or reversed.
-
-    Do not include unnecessary conversational filler.
-
-    Conversation history:
-
-    {history_text}
-    """
-
-        try:
-            summary = summarize_text.invoke(
-                {
-                    "text": summary_prompt
-                }
-            )
-
-        except Exception as e:
-            print(f"History compression failed: {e}")
-            return messages
-
-        memory_message = SystemMessage(
-            content=(
-                "The following is compressed memory from the previous "
-                "conversation and tool execution history. Use it as factual "
-                "working context and continue from it rather than restarting "
-                "the task from scratch.\n\n"
-                f"{summary}"
-            )
-        )
-
-        return [memory_message]
-
-
-    def render_answer(final):
-        """
-        Render one assistant answer in the terminal.
-        """
-
-        try:
-            print()
-            render_markdown(
-                final,
-                title="🦊 Kurama Research Report"
-            )
-
-        except Exception:
-            print("\n🦊 Kurama | Answer:\n")
-            print(final)
-
 
     # ============================================================
     # Continuous conversation
     # ============================================================
 
-    conversation_history = []
+    conversation_history: list[AnyMessage] = []
 
     print(
         "\n🦊 Kurama is ready."
@@ -253,6 +365,9 @@ def main():
         turn_messages = conversation_history + [
             HumanMessage(content=x)
         ]
+        thread_id = str(uuid.uuid4())
+        activity_events: list[dict] = []
+        approved_tools: list[str] = []
 
         # A task may need several graph runs if one run reaches
         # the recursion limit.
@@ -266,11 +381,6 @@ def main():
 
             try:
 
-                config = RunnableConfig(
-                    tags=["debug", "local"],
-                    recursion_limit=RECURSION_LIMIT,
-                )
-
                 # ------------------------------------------------
                 # Use stream instead of invoke.
                 #
@@ -279,23 +389,20 @@ def main():
                 # intermediate AI messages even if the graph later
                 # hits GraphRecursionError.
                 # ------------------------------------------------
-                agent_input: InputAgentState = { # type: ignore
+                agent_input: InputAgentState = {
                     "messages": turn_messages
                 }
 
-                for state in agent.stream(
+                (
+                    latest_messages,
+                    activity_events,
+                    approved_tools,
+                ) = run_cli_agent_with_approvals(
                     agent_input,
-                    config=config,
-                    stream_mode="values",
-                ):
-
-                    messages = state.get("messages")
-
-                    if messages:
-                        latest_messages = type_cast(
-                            list[AnyMessage],
-                            messages
-                        )
+                    thread_id,
+                    activity_events,
+                    approved_tools,
+                )
 
                 elapse = time.perf_counter() - start_time
 
@@ -312,10 +419,13 @@ def main():
 
                 render_answer(final)
 
-                # Compress only when the accumulated conversation
-                # becomes large.
-                conversation_history = compress_history(
-                    conversation_history
+                from gradio_app.callbacks import (
+                    cleanup_generated_test_scripts,
+                )
+
+                cleanup_generated_test_scripts(
+                    thread_id,
+                    activity_events,
                 )
 
                 # This turn is complete.
@@ -336,9 +446,20 @@ def main():
                     f"({elapsed:.1f})"
                 )
 
-                # latest_messages contains everything emitted before
-                # the recursion error, including tool calls/results.
-                conversation_history = latest_messages
+                from gradio_app.callbacks import (
+                    cleanup_generated_test_scripts,
+                    get_checkpoint_messages,
+                    make_config,
+                )
+
+                # Recover everything checkpointed before the recursion error.
+                conversation_history = get_checkpoint_messages(
+                    make_config(
+                        thread_id,
+                        tags=["cli", "local"],
+                    )
+                )
+                latest_messages = conversation_history
 
                 print(
                     f"\nRecursion limit of "
@@ -360,22 +481,18 @@ def main():
                         "Conversation memory has been kept."
                     )
 
+                    cleanup_generated_test_scripts(
+                        thread_id,
+                        activity_events,
+                    )
+
                     # Return to normal conversation instead of
                     # terminating agent.py.
                     break
 
-                # ------------------------------------------------
-                # Before restarting, compress the context if it is
-                # too large.
-                # ------------------------------------------------
-
-                conversation_history = compress_history(
-                    conversation_history
-                )
-
                 # Start another graph execution while explicitly
                 # telling the model that this is a continuation.
-                turn_messages = conversation_history + [
+                turn_messages = [
                     HumanMessage(
                         content=(
                             "Continue the unfinished task from the "
@@ -402,6 +519,13 @@ def main():
 
                 # Keep whatever was completed before Ctrl+C.
                 conversation_history = latest_messages
+                from gradio_app.callbacks import (
+                    cleanup_generated_test_scripts,
+                )
+                cleanup_generated_test_scripts(
+                    thread_id,
+                    activity_events,
+                )
                 break
 
             except Exception:
@@ -415,6 +539,14 @@ def main():
                 # Also preserve completed messages before an unexpected
                 # exception.
                 conversation_history = latest_messages
+
+                from gradio_app.callbacks import (
+                    cleanup_generated_test_scripts,
+                )
+                cleanup_generated_test_scripts(
+                    thread_id,
+                    activity_events,
+                )
 
                 raise
 

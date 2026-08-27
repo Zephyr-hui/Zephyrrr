@@ -4,6 +4,7 @@ from langchain.tools import tool
 from dotenv import load_dotenv
 import subprocess
 import sys
+import pymupdf
 
 
 load_dotenv()
@@ -25,11 +26,32 @@ IGNORE_DIRS = {
     "LocalStore",
 }
 
+SCRIPT_SUFFIXES = {
+    ".py",
+    ".m",
+    ".sh",
+    ".ps1",
+    ".bat",
+    ".cmd",
+    ".js",
+    ".ts",
+    ".r",
+    ".jl",
+}
+
 def _safe_path(relative_path: str) -> Path:
-    path = (WORKSPACE_ROOT / relative_path).resolve()
+    root = WORKSPACE_ROOT.resolve()
+    path = (root / relative_path).resolve()
+
+    # Windows may return an extended-length path (``\\?\C:\...``) for one
+    # concurrent call but a regular path for another.  Normalize both forms
+    # before the containment check so equivalent paths are not rejected.
+    if os.name == "nt":
+        root = Path(os.path.normpath(str(root).removeprefix("\\\\?\\")))
+        path = Path(os.path.normpath(str(path).removeprefix("\\\\?\\")))
 
     try:
-        path.relative_to(WORKSPACE_ROOT)
+        path.relative_to(root)
     except ValueError:
         raise ValueError(
             "Access outside the project directory is not allowed."
@@ -37,58 +59,20 @@ def _safe_path(relative_path: str) -> Path:
 
     return path
 
-def _auto_approve_enabled() -> bool:
-    """
-    Return whether file-changing operations are automatically approved.
 
-    Controlled by AUTO_APPROVE_FILE_CHANGES in .env.
-    """
+def _is_check_script(file_path: Path) -> bool:
+    """Return whether a script is located in the temporary check area."""
 
-    value = os.getenv(
-        "AUTO_APPROVE_FILE_CHANGES",
-        "false"
+    try:
+        relative_parts = file_path.relative_to(WORKSPACE_ROOT).parts
+    except ValueError:
+        return False
+
+    return (
+        bool(relative_parts)
+        and relative_parts[0].casefold() == "check"
+        and file_path.suffix.lower() in SCRIPT_SUFFIXES
     )
-
-    return value.strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "y",
-        "on",
-    }
-
-
-def _confirm_change(
-    action: str,
-    target: str,
-    details: str | None = None
-) -> bool:
-    """
-    Ask the user for permission before changing the workspace.
-
-    Returns True when:
-    - AUTO_APPROVE_FILE_CHANGES is enabled, or
-    - the user explicitly approves the operation.
-    """
-
-    if _auto_approve_enabled():
-        return True
-
-    print("\n⚠️ File change permission required")
-    print(f"Action : {action}")
-    print(f"Target : {target}")
-
-    if details:
-        print(f"Details: {details}")
-
-    choice = input(
-        "Allow this change? [y/N]: "
-    ).strip().lower()
-
-    return choice in {
-        "y",
-        "yes",
-    }
 
 @tool
 def list_files() -> str:
@@ -111,6 +95,69 @@ def list_files() -> str:
             )
 
     return "\n".join(files)
+
+
+@tool
+def search_text(
+    query: str,
+    path: str = ".",
+    max_results: int = 50,
+) -> str:
+    """Search text files inside the workspace without modifying them.
+
+    Use this tool instead of creating a temporary search script. Results
+    contain the relative file path, line number, and a short matching line.
+
+    Args:
+        query: Exact text to find. The search is case-sensitive.
+        path: File or directory to search, relative to the workspace.
+        max_results: Maximum number of matches to return, from 1 to 200.
+    """
+
+    if not query:
+        return "Error: query must not be empty."
+    if not 1 <= max_results <= 200:
+        return "Error: max_results must be between 1 and 200."
+
+    search_root = _safe_path(path)
+    if not search_root.exists():
+        return f"Error: path '{path}' does not exist."
+
+    candidates = (
+        [search_root]
+        if search_root.is_file()
+        else search_root.rglob("*")
+    )
+    matches: list[str] = []
+
+    for candidate in candidates:
+        if any(part in IGNORE_DIRS for part in candidate.parts):
+            continue
+        if not candidate.is_file():
+            continue
+
+        try:
+            relative_path = candidate.relative_to(WORKSPACE_ROOT)
+            safe_candidate = _safe_path(str(relative_path))
+            with safe_candidate.open(
+                "r",
+                encoding="utf-8",
+                errors="replace",
+            ) as file:
+                for line_number, line in enumerate(file, start=1):
+                    if query not in line:
+                        continue
+                    snippet = line.strip().replace("\x00", "")[:240]
+                    matches.append(
+                        f"{relative_path.as_posix()}:{line_number}: {snippet}"
+                    )
+                    if len(matches) >= max_results:
+                        return "\n".join(matches)
+        except (OSError, UnicodeError, ValueError):
+            continue
+
+    return "\n".join(matches) if matches else "No matches found."
+
 
 @tool
 def read_file(path: str) -> str:
@@ -140,35 +187,33 @@ def read_file(path: str) -> str:
 @tool
 def write_file(
     path: str,
-    content: str
+    content: str,
+    is_test_script: bool = False,
 ) -> str:
     """
     Create or completely overwrite a UTF-8 text file inside the
     configured workspace.
 
-    User approval is required before creating or overwriting files,
-    unless AUTO_APPROVE_FILE_CHANGES is enabled.
-
-    Missing parent directories may also be created after approval.
+    Missing parent directories are created automatically when needed.
 
     Args:
         path: File path relative to the configured workspace.
         content: Complete new file content.
+        is_test_script: Set to True only for a temporary test or verification
+                        script created during the current user turn.
     """
 
     file_path = _safe_path(path)
 
-    if file_path.exists() and not file_path.is_file():
+    existed_before_write = file_path.exists()
+
+    if existed_before_write and not file_path.is_file():
         return (
             f"Error: '{path}' exists "
             f"but is not a file."
         )
 
-    # --------------------------------------------------------
-    # Avoid asking permission if no actual modification occurs.
-    # --------------------------------------------------------
-
-    if file_path.exists():
+    if existed_before_write:
         try:
             old_content = file_path.read_text(
                 encoding="utf-8"
@@ -184,46 +229,6 @@ def write_file(
         except Exception as e:
             return f"Error reading existing file: {e}"
 
-    # --------------------------------------------------------
-    # Determine what changes will occur.
-    # --------------------------------------------------------
-
-    if file_path.exists():
-        action = "Overwrite file"
-    else:
-        action = "Create file"
-
-    details = None
-
-    if not file_path.parent.exists():
-
-        relative_parent = file_path.parent.relative_to(
-            WORKSPACE_ROOT
-        )
-
-        details = (
-            f"Parent directory '{relative_parent}' "
-            f"does not exist and will also be created."
-        )
-
-    # --------------------------------------------------------
-    # Permission gate
-    # --------------------------------------------------------
-
-    if not _confirm_change(
-        action=action,
-        target=path,
-        details=details,
-    ):
-        return (
-            f"Operation cancelled by user: "
-            f"'{path}' was not changed."
-        )
-
-    # --------------------------------------------------------
-    # Perform operation only after approval
-    # --------------------------------------------------------
-
     try:
 
         file_path.parent.mkdir(
@@ -236,12 +241,60 @@ def write_file(
             encoding="utf-8"
         )
 
+        operation = (
+            "updated"
+            if existed_before_write
+            else "created"
+        )
+        temporary_test_script = (
+            file_path.suffix.lower() in SCRIPT_SUFFIXES
+            and (
+                is_test_script
+                or _is_check_script(file_path)
+            )
+        )
+
         return (
-            f"Successfully wrote file: '{path}'"
+            f"Successfully {operation} file: '{path}'\n"
+            "Temporary test script: "
+            f"{'yes' if temporary_test_script else 'no'}"
         )
 
     except Exception as e:
         return f"Error writing file: {e}"
+
+
+@tool
+def delete_file(path: str) -> str:
+    """Delete one script file inside the configured workspace.
+
+    This tool deletes files only, never directories. Supported script types
+    include Python, MATLAB, shell, PowerShell, batch, JavaScript, TypeScript,
+    R, and Julia scripts.
+
+    Args:
+        path: Script path relative to the configured workspace.
+    """
+
+    file_path = _safe_path(path)
+
+    if not file_path.exists():
+        return f"Error: file '{path}' does not exist."
+
+    if not file_path.is_file():
+        return f"Error: '{path}' is not a file."
+
+    if file_path.suffix.lower() not in SCRIPT_SUFFIXES:
+        return (
+            f"Error: '{path}' is not a supported script file. "
+            "delete_file does not delete documents, data files, or directories."
+        )
+
+    try:
+        file_path.unlink()
+        return f"Successfully deleted script: '{path}'"
+    except Exception as e:
+        return f"Error deleting file: {e}"
 
 @tool
 def replace_code(
@@ -300,18 +353,6 @@ def replace_code(
     start_line = content[:start_index].count("\n") + 1
     end_line = start_line + old_code.count("\n")
 
-    if not _confirm_change(
-        action="Modify file",
-        target=path,
-        details=(
-            f"Lines {start_line}-{end_line} will be replaced."
-        ),
-    ):
-        return (
-            f"Operation cancelled by user: "
-            f"code in '{path}' was not modified."
-        )
-
     new_content = content.replace(
         old_code,
         new_code,
@@ -339,9 +380,6 @@ def make_directory(path: str) -> str:
     Use this tool when a directory is required before creating files,
     such as a 'check' directory for temporary verification scripts.
 
-    The operation requires user approval unless
-    AUTO_APPROVE_FILE_CHANGES is enabled.
-
     Args:
         path: Directory path relative to the configured workspace.
     """
@@ -355,15 +393,6 @@ def make_directory(path: str) -> str:
         return (
             f"Error: '{path}' already exists "
             f"and is not a directory."
-        )
-
-    if not _confirm_change(
-        action="Create directory",
-        target=path,
-    ):
-        return (
-            f"Operation cancelled by user: "
-            f"directory '{path}' was not created."
         )
 
     try:
@@ -460,3 +489,53 @@ def run_python(
         output.append("\nNo output.")
 
     return "\n".join(output)
+
+@tool
+def read_pdf(path: str) -> str:
+    """
+    Extract text from a PDF file inside the configured workspace.
+
+    Use this tool to read academic papers, technical documents,
+    manuals, and other PDF files.
+
+    Args:
+        path: PDF path relative to the configured workspace.
+    """
+
+    file_path = _safe_path(path)
+
+    if not file_path.exists():
+        return f"Error: file '{path}' does not exist."
+
+    if not file_path.is_file():
+        return f"Error: '{path}' is not a file."
+
+    if file_path.suffix.lower() != ".pdf":
+        return f"Error: '{path}' is not a PDF file."
+
+    try:
+        document = pymupdf.open(file_path)
+
+        pages = []
+
+        for i, page in enumerate(document):
+            text = page.get_text("text")
+
+            pages.append(
+                f"\n--- Page {i + 1} ---\n{text}"
+            )
+
+        document.close()
+
+        result = "\n".join(pages).strip()
+
+        if not result:
+            return (
+                f"No extractable text found in '{path}'. "
+                "The PDF may contain scanned images only."
+            )
+
+        return result
+
+    except Exception as e:
+        return f"Error reading PDF: {e}"
