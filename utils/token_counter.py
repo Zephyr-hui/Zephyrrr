@@ -179,6 +179,39 @@ class DeepSeekTokenCounter:
             skip_special_tokens=False,
         )
 
+    def sample_text_tokens(self, text: str, max_tokens: int) -> str:
+        """Keep representative beginning, middle, and ending token slices."""
+
+        token_ids = self.tokenizer.encode(
+            text,
+            add_special_tokens=False,
+        )
+        input_ids = (
+            token_ids["input_ids"]
+            if isinstance(token_ids, Mapping)
+            else token_ids
+        )
+        if len(input_ids) <= max_tokens:
+            return text
+
+        slice_size = max(1, (max_tokens - 100) // 3)
+        middle_start = max(0, (len(input_ids) - slice_size) // 2)
+        slices = (
+            input_ids[:slice_size],
+            input_ids[middle_start:middle_start + slice_size],
+            input_ids[-slice_size:],
+        )
+        labels = (
+            "[BEGINNING SLICE]",
+            "[MIDDLE SLICE]",
+            "[ENDING SLICE]",
+        )
+        return "\n\n".join(
+            f"{label}\n"
+            + self.tokenizer.decode(ids, skip_special_tokens=False)
+            for label, ids in zip(labels, slices, strict=True)
+        )
+
 
 def count_text_tokens(text: str) -> int:
     """Count plain text with the same DeepSeek V4 tokenizer."""

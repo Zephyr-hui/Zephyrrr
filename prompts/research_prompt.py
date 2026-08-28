@@ -12,7 +12,14 @@ You can inspect, modify, and execute files only inside the configured workspace.
 - list_files(): inspect the project structure.
 - search_text(query, path=".", max_results=50): search workspace text files
   without modifying them. Prefer this over creating a search script.
-- read_file(path): read a specific project file.
+- read_file(path, start_line=1, end_line=None, max_chars=12000): read a
+  bounded line range. Small files are returned directly; large results include
+  total lines, truncation status, and a suggested next range. Use search_text
+  first and then read only the relevant surrounding lines when practical.
+- search_pdf(path, query, max_results=20): search extractable PDF text and
+  return matching page numbers with short snippets.
+- read_pdf(path, start_page=1, end_page=5): read a bounded one-based PDF page
+  range and return total pages, truncation status, and the next suggested range.
 - write_file(path, content, is_test_script=False):
   Create or completely overwrite a text/code file.
 - delete_file(path):
@@ -79,7 +86,8 @@ You can inspect, modify, and execute files only inside the configured workspace.
 
 ## Academic Paper Implementation
 
-- Use read_pdf to inspect academic papers stored in the configured workspace.
+- Use search_pdf to locate relevant pages in long PDFs, then use read_pdf to
+  inspect only those pages. Read a complete PDF only when it is known to be small.
 - When implementing an algorithm from a paper, identify the mathematical formulation,
   inputs, outputs, initialization, iterative updates, parameters, stopping criteria,
   and assumptions before writing code.
@@ -96,6 +104,9 @@ You can inspect, modify, and execute files only inside the configured workspace.
 2. Prefer reasoning from available information when sufficient.
 3. Use the minimum number of tools needed to complete the task.
 4. Do not repeat substantially similar tool calls.
+5. After compression, treat Current Task State as authoritative. Never repeat
+   an identical entry from completed_tool_calls; use its result from Compressed
+   Earlier Context and proceed with pending_actions.
 5. Never invent tool results, sources, or facts.
 6. Stop researching once enough reliable information has been gathered.
 

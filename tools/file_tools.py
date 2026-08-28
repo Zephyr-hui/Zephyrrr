@@ -39,6 +39,8 @@ SCRIPT_SUFFIXES = {
     ".jl",
 }
 
+MAX_READ_CHARS = 2_500_000
+
 def _safe_path(relative_path: str) -> Path:
     root = WORKSPACE_ROOT.resolve()
     path = (root / relative_path).resolve()
@@ -160,14 +162,38 @@ def search_text(
 
 
 @tool
-def read_file(path: str) -> str:
+def read_file(
+    path: str,
+    start_line: int = 1,
+    end_line: int | None = None,
+    max_chars: int = 12_000,
+) -> str:
     """
-    Read a UTF-8 text file from the current project.
+    Read a UTF-8 text file or a bounded line range from the workspace.
+
+    Small files requested in full are returned unchanged. Large files and
+    explicit ranges include pagination metadata and a suggested next range.
+    Prefer search_text first, then read only the relevant surrounding lines.
 
     Args:
         path: File path relative to the project root,
               for example "agent.py" or "tools/math.py".
+        start_line: First one-based line to return.
+        end_line: Optional inclusive final line.
+        max_chars: Maximum content characters returned. Defaults to 12,000;
+                   values above this should be used only when explicitly
+                   necessary. The hard safety limit is 2,500,000.
     """
+
+    if start_line < 1:
+        return "Error: start_line must be at least 1."
+    if end_line is not None and end_line < start_line:
+        return "Error: end_line must be greater than or equal to start_line."
+    if not 1 <= max_chars <= MAX_READ_CHARS:
+        return (
+            "Error: max_chars must be between 1 and "
+            f"{MAX_READ_CHARS}."
+        )
 
     file_path = _safe_path(path)
 
@@ -178,11 +204,70 @@ def read_file(path: str) -> str:
         return f"Error: '{path}' is not a file."
 
     try:
-        return file_path.read_text(
-            encoding="utf-8"
-        )
+        content = file_path.read_text(encoding="utf-8")
     except Exception as e:
         return f"Error reading file: {e}"
+
+    lines = content.splitlines(keepends=True)
+    total_lines = len(lines)
+
+    if start_line == 1 and end_line is None and len(content) <= max_chars:
+        return content
+    if total_lines == 0:
+        return "Error: the file is empty and has no readable line range."
+    if start_line > total_lines:
+        return (
+            f"Error: start_line {start_line} exceeds the file's "
+            f"{total_lines} lines."
+        )
+
+    requested_end = min(end_line or total_lines, total_lines)
+    returned_parts: list[str] = []
+    returned_chars = 0
+    returned_end = start_line - 1
+    partial_line = False
+
+    for line_number in range(start_line, requested_end + 1):
+        line = lines[line_number - 1]
+        remaining = max_chars - returned_chars
+        if remaining <= 0:
+            break
+        if len(line) > remaining:
+            returned_parts.append(line[:remaining])
+            returned_end = line_number
+            partial_line = True
+            break
+        returned_parts.append(line)
+        returned_chars += len(line)
+        returned_end = line_number
+
+    truncated = (
+        start_line > 1
+        or returned_end < total_lines
+        or partial_line
+    )
+    if partial_line:
+        suggestion = (
+            f"{returned_end}-{returned_end} with a larger max_chars "
+            "(the returned line was cut)"
+        )
+    elif returned_end < total_lines:
+        page_size = max(1, returned_end - start_line + 1)
+        next_start = returned_end + 1
+        next_end = min(total_lines, next_start + page_size - 1)
+        suggestion = f"{next_start}-{next_end}"
+    else:
+        suggestion = "none"
+
+    return (
+        f"File: {path}\n"
+        f"Total lines: {total_lines}\n"
+        f"Returned: lines {start_line}-{returned_end}\n"
+        f"Content truncated: {'yes' if truncated else 'no'}\n"
+        f"Suggested next range: {suggestion}\n"
+        "Content:\n"
+        + "".join(returned_parts)
+    )
 
 @tool
 def write_file(
@@ -490,52 +575,157 @@ def run_python(
 
     return "\n".join(output)
 
-@tool
-def read_pdf(path: str) -> str:
-    """
-    Extract text from a PDF file inside the configured workspace.
-
-    Use this tool to read academic papers, technical documents,
-    manuals, and other PDF files.
-
-    Args:
-        path: PDF path relative to the configured workspace.
-    """
-
+def _validate_pdf_path(path: str) -> tuple[Path | None, str | None]:
     file_path = _safe_path(path)
 
     if not file_path.exists():
-        return f"Error: file '{path}' does not exist."
-
+        return None, f"Error: file '{path}' does not exist."
     if not file_path.is_file():
-        return f"Error: '{path}' is not a file."
-
+        return None, f"Error: '{path}' is not a file."
     if file_path.suffix.lower() != ".pdf":
-        return f"Error: '{path}' is not a PDF file."
+        return None, f"Error: '{path}' is not a PDF file."
+    return file_path, None
+
+
+@tool
+def read_pdf(
+    path: str,
+    start_page: int = 1,
+    end_page: int | None = 5,
+) -> str:
+    """
+    Extract a bounded one-based page range from a workspace PDF.
+
+    Use this tool to read academic papers, technical documents,
+    manuals, and other PDF files. Prefer search_pdf first when looking for a
+    specific term, then read only the relevant pages.
+
+    Args:
+        path: PDF path relative to the configured workspace.
+        start_page: First one-based page to return.
+        end_page: Inclusive final page. Defaults to page 5. Use None to request
+                  through the final page only when the PDF is known to be small.
+    """
+
+    if start_page < 1:
+        return "Error: start_page must be at least 1."
+    if end_page is not None and end_page < start_page:
+        return "Error: end_page must be greater than or equal to start_page."
+
+    file_path, error = _validate_pdf_path(path)
+    if error:
+        return error
+    assert file_path is not None
 
     try:
         document = pymupdf.open(file_path)
-
-        pages = []
-
-        for i, page in enumerate(document):
-            text = page.get_text("text")
-
-            pages.append(
-                f"\n--- Page {i + 1} ---\n{text}"
-            )
-
-        document.close()
-
-        result = "\n".join(pages).strip()
-
-        if not result:
-            return (
-                f"No extractable text found in '{path}'. "
-                "The PDF may contain scanned images only."
-            )
-
-        return result
-
     except Exception as e:
         return f"Error reading PDF: {e}"
+
+    try:
+        total_pages = document.page_count
+        if total_pages == 0:
+            return f"Error: PDF '{path}' contains no pages."
+        if start_page > total_pages:
+            return (
+                f"Error: start_page {start_page} exceeds the PDF's "
+                f"{total_pages} pages."
+            )
+
+        returned_end = min(end_page or total_pages, total_pages)
+        pages = []
+        for page_number in range(start_page, returned_end + 1):
+            text = document.load_page(page_number - 1).get_text("text").strip()
+            pages.append(
+                f"--- Page {page_number} ---\n"
+                + (text or "[No extractable text on this page]")
+            )
+
+        truncated = start_page > 1 or returned_end < total_pages
+        if returned_end < total_pages:
+            page_count = returned_end - start_page + 1
+            next_start = returned_end + 1
+            next_end = min(total_pages, next_start + page_count - 1)
+            suggestion = f"{next_start}-{next_end}"
+        else:
+            suggestion = "none"
+
+        return (
+            f"File: {path}\n"
+            f"Total pages: {total_pages}\n"
+            f"Returned: pages {start_page}-{returned_end}\n"
+            f"Content truncated: {'yes' if truncated else 'no'}\n"
+            f"Suggested next range: {suggestion}\n"
+            "Content:\n"
+            + "\n\n".join(pages)
+        )
+    except Exception as e:
+        return f"Error reading PDF: {e}"
+    finally:
+        document.close()
+
+
+@tool
+def search_pdf(
+    path: str,
+    query: str,
+    max_results: int = 20,
+) -> str:
+    """Search extractable PDF text and return matching page numbers.
+
+    The search is case-insensitive and returns at most one short snippet per
+    matching page. It does not modify the PDF.
+
+    Args:
+        path: PDF path relative to the configured workspace.
+        query: Text to locate in the PDF.
+        max_results: Maximum matching pages to return, from 1 to 100.
+    """
+
+    normalized_query = " ".join(query.split()).casefold()
+    if not normalized_query:
+        return "Error: query must not be empty."
+    if not 1 <= max_results <= 100:
+        return "Error: max_results must be between 1 and 100."
+
+    file_path, error = _validate_pdf_path(path)
+    if error:
+        return error
+    assert file_path is not None
+
+    try:
+        document = pymupdf.open(file_path)
+    except Exception as e:
+        return f"Error searching PDF: {e}"
+
+    matches: list[str] = []
+    try:
+        for page_index in range(document.page_count):
+            text = document.load_page(page_index).get_text("text")
+            normalized_text = " ".join(text.split())
+            match_index = normalized_text.casefold().find(normalized_query)
+            if match_index < 0:
+                continue
+
+            snippet_start = max(0, match_index - 100)
+            snippet_end = min(
+                len(normalized_text),
+                match_index + len(normalized_query) + 100,
+            )
+            snippet = normalized_text[snippet_start:snippet_end]
+            matches.append(f"Page {page_index + 1}: {snippet}")
+            if len(matches) >= max_results:
+                break
+    except Exception as e:
+        return f"Error searching PDF: {e}"
+    finally:
+        document.close()
+
+    if not matches:
+        return f"No matches found for '{query}' in '{path}'."
+    return (
+        f"File: {path}\n"
+        f"Query: {query}\n"
+        f"Matching pages: {len(matches)}\n"
+        + "\n".join(matches)
+    )

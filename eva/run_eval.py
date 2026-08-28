@@ -221,13 +221,59 @@ def collect_usage(messages: list[Any]) -> dict[str, int]:
     return totals
 
 
+def add_usage(*usages: dict[str, Any]) -> dict[str, int]:
+    return {
+        key: sum(int(usage.get(key, 0) or 0) for usage in usages)
+        for key in ("input_tokens", "output_tokens", "total_tokens")
+    }
+
+
+def collect_context_metrics(messages: list[Any]) -> dict[str, Any]:
+    for message in reversed(messages):
+        metrics = getattr(message, "additional_kwargs", {}).get(
+            "context_metrics"
+        )
+        if isinstance(metrics, dict):
+            return metrics
+    return {}
+
+
+def collect_usage_breakdown(
+    messages: list[Any],
+) -> tuple[dict[str, int], dict[str, int], dict[str, int], dict[str, Any]]:
+    context_metrics = collect_context_metrics(messages)
+    live_main_usage = collect_usage(messages)
+    compacted_main_usage = context_metrics.get(
+        "main_model_compacted_usage",
+        {},
+    )
+    main_model_usage = add_usage(compacted_main_usage, live_main_usage)
+    summarizer_usage = add_usage(context_metrics.get("summarizer_usage", {}))
+    total_usage = add_usage(main_model_usage, summarizer_usage)
+    return total_usage, main_model_usage, summarizer_usage, context_metrics
+
+
 def count_compressions(messages: list[Any]) -> int:
+    metrics = collect_context_metrics(messages)
+    compression_count = metrics.get("compression_count")
+    if isinstance(compression_count, int):
+        return compression_count
     return sum(
         1
         for message in messages
         if getattr(message, "additional_kwargs", {}).get("lc_source")
         == "summarization"
     )
+
+
+def collect_task_state(messages: list[Any]) -> dict[str, Any]:
+    for message in reversed(messages):
+        task_state = getattr(message, "additional_kwargs", {}).get(
+            "task_state"
+        )
+        if isinstance(task_state, dict):
+            return task_state
+    return {}
 
 
 def add_assertion(
@@ -254,6 +300,7 @@ def evaluate_case(
     events: list[dict],
     approval_requests: list[dict[str, str]],
     compression_count: int,
+    task_state: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], float]:
     expected = case["expected"]
     assertions: list[dict[str, Any]] = []
@@ -288,6 +335,15 @@ def evaluate_case(
 
     for tool, minimum in expected.get("tool_min_counts", {}).items():
         add_assertion(assertions, f"tool_min:{tool}", tool_counts[tool] >= minimum, tool_counts[tool], minimum)
+
+    for tool, maximum in expected.get("tool_max_counts", {}).items():
+        add_assertion(
+            assertions,
+            f"tool_max:{tool}",
+            tool_counts[tool] <= maximum,
+            tool_counts[tool],
+            maximum,
+        )
 
     max_tool_calls = expected.get("max_tool_calls")
     if max_tool_calls is not None:
@@ -356,6 +412,41 @@ def evaluate_case(
             len(final_answer) <= maximum_answer_chars,
             len(final_answer),
             maximum_answer_chars,
+        )
+
+    task_state = task_state or {}
+    folded_goal = str(task_state.get("current_goal", "")).casefold()
+    for fragment in expected.get("task_state_goal_contains", []):
+        found = str(fragment).casefold() in folded_goal
+        add_assertion(
+            assertions,
+            f"task_state_goal_contains:{fragment}",
+            found,
+            found,
+            True,
+        )
+
+    folded_constraints = "\n".join(
+        str(item) for item in task_state.get("constraints", [])
+    ).casefold()
+    for fragment in expected.get("task_state_constraints_contains", []):
+        found = str(fragment).casefold() in folded_constraints
+        add_assertion(
+            assertions,
+            f"task_state_constraints_contains:{fragment}",
+            found,
+            found,
+            True,
+        )
+
+    if expected.get("task_state_has_pending_actions"):
+        pending_actions = task_state.get("pending_actions", [])
+        add_assertion(
+            assertions,
+            "task_state_has_pending_actions",
+            bool(pending_actions),
+            pending_actions,
+            ">=1",
         )
 
     if "approval_counts" in expected:
@@ -443,7 +534,11 @@ def run_case(
         )
         cleanup_generated_test_scripts(thread_id, events)
         final_answer = message_text(messages[-1]) if messages else ""
+        usage, main_usage, summarizer_usage, context_metrics = (
+            collect_usage_breakdown(messages)
+        )
         compression_count = count_compressions(messages)
+        task_state = collect_task_state(messages)
         assertions, score = evaluate_case(
             case,
             workspace,
@@ -451,6 +546,7 @@ def run_case(
             events,
             approval_requests,
             compression_count,
+            task_state,
         )
         result = {
             "case_id": case["id"],
@@ -460,8 +556,12 @@ def run_case(
             "success": all(item["passed"] for item in assertions),
             "score": score,
             "latency_seconds": round(time.perf_counter() - started, 3),
-            "usage": collect_usage(messages),
+            "usage": usage,
+            "main_model_usage": main_usage,
+            "summarizer_usage": summarizer_usage,
+            "context_metrics": context_metrics,
             "compression_count": compression_count,
+            "task_state": task_state,
             "tool_call_count": len(events),
             "tool_counts": dict(Counter(event.get("tool") for event in events)),
             "approval_requests": approval_requests,
@@ -479,6 +579,9 @@ def run_case(
             messages = get_checkpoint_messages(make_config(thread_id, tags=["eval"]))
         except Exception:
             pass
+        usage, main_usage, summarizer_usage, context_metrics = (
+            collect_usage_breakdown(messages)
+        )
         result = {
             "case_id": case["id"],
             "tier": case["tier"],
@@ -487,8 +590,12 @@ def run_case(
             "success": False,
             "score": 0.0,
             "latency_seconds": round(time.perf_counter() - started, 3),
-            "usage": collect_usage(messages),
+            "usage": usage,
+            "main_model_usage": main_usage,
+            "summarizer_usage": summarizer_usage,
+            "context_metrics": context_metrics,
             "compression_count": count_compressions(messages),
+            "task_state": collect_task_state(messages),
             "tool_call_count": len(events),
             "tool_counts": dict(Counter(event.get("tool") for event in events)),
             "approval_requests": approval_requests,
@@ -570,13 +677,22 @@ def markdown_report(report: dict[str, Any]) -> str:
             f"{summary['mean_latency_seconds']:.3f}s | {summary['mean_tool_calls']:.2f} |"
         )
 
-    lines.extend(["", "## Cases", "", "| Case | Tier | Run | Passed | Score | Latency | Tools | Tokens |", "|---|---|---:|:---:|---:|---:|---:|---:|"])
+    lines.extend([
+        "",
+        "## Cases",
+        "",
+        "| Case | Tier | Run | Passed | Score | Latency | Tools | Total tokens | Main | Summary | Compressions |",
+        "|---|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|",
+    ])
     for result in report["results"]:
         lines.append(
             f"| {result['case_id']} | {result['tier']} | {result['repetition']} | "
             f"{'yes' if result['success'] else 'no'} | {result['score']:.2f} | "
             f"{result['latency_seconds']:.3f}s | {result['tool_call_count']} | "
-            f"{result.get('usage', {}).get('total_tokens', 0)} |"
+            f"{result.get('usage', {}).get('total_tokens', 0)} | "
+            f"{result.get('main_model_usage', {}).get('total_tokens', 0)} | "
+            f"{result.get('summarizer_usage', {}).get('total_tokens', 0)} | "
+            f"{result.get('compression_count', 0)} |"
         )
     return "\n".join(lines) + "\n"
 
