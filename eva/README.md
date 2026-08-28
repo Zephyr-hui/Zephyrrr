@@ -1,4 +1,4 @@
-# Kurama Agent Eval
+# Zephyrrr Agent Eval
 
 This directory contains a repeatable, headless evaluation workflow for the
 Agent defined in `agent.py`. It does not import or launch `gradio_app/app.py`.

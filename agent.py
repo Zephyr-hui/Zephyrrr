@@ -35,7 +35,7 @@ from tools.file_tools import (
 from tools.matlab_tools import run_matlab
 from tools.ieee_xplore import ieee_xplore_search
 from retriever import add_to_db,query_db
-from prompts.research_prompt import KURAMA_RESEARCH_PROMPT_GENERIC
+from prompts.research_prompt import ZEPHYRRR_RESEARCH_PROMPT_GENERIC
 from dotenv import load_dotenv
 import time
 from utils.markdown_render import render_markdown
@@ -137,7 +137,7 @@ Older conversation and tool-result samples:
 
 exact_token_counter = DeepSeekTokenCounter(
     AGENT_TOOLS,
-    system_prompt=KURAMA_RESEARCH_PROMPT_GENERIC,
+    system_prompt=ZEPHYRRR_RESEARCH_PROMPT_GENERIC,
 )
 
 middleware: list[AgentMiddleware[Any, Any, Any]] = [
@@ -211,7 +211,7 @@ checkpointer = InMemorySaver()
 agent = create_agent(
     model=llm,
     tools=AGENT_TOOLS,
-    system_prompt=KURAMA_RESEARCH_PROMPT_GENERIC,
+    system_prompt=ZEPHYRRR_RESEARCH_PROMPT_GENERIC,
     middleware=middleware,
     checkpointer=checkpointer,
 )
@@ -231,11 +231,11 @@ def render_answer(final):
         print()
         render_markdown(
             final,
-            title="🦊 Kurama Research Report"
+            title="Zephyrrr Research Report"
         )
 
     except Exception:
-        print("\n🦊 Kurama | Answer:\n")
+        print("\nZephyrrr | Answer:\n")
         print(final)
 
 
@@ -345,7 +345,7 @@ def run_cli_agent_with_approvals(
 def main():
 
     f = Figlet(font='standard')
-    print(f.renderText('Kurama v 1.3'))
+    print(f.renderText('Zephyrrr'))
 
     # ============================================================
     # Continuous conversation
@@ -354,7 +354,7 @@ def main():
     conversation_history: list[AnyMessage] = []
 
     print(
-        "\n🦊 Kurama is ready."
+        "\nZephyrrr is ready."
         "\nType 'exit' or 'quit' to end the conversation.\n"
     )
 
@@ -387,7 +387,7 @@ def main():
 
             latest_messages: list[AnyMessage] = list(turn_messages)
 
-            print("\n🦊 Kurama | Reasoning | Choosing tools | Gathering info...\n")
+            print("\nZephyrrr | Reasoning | Choosing tools | Gathering info...\n")
 
             start_time = time.perf_counter()
 
@@ -419,7 +419,7 @@ def main():
                 elapse = time.perf_counter() - start_time
 
                 print(
-                    f"\n🦊 Kurama | Completed ✅️ "
+                    f"\nZephyrrr | Completed ✅️ "
                     f"{elapse:.1f}s."
                 )
 
@@ -454,7 +454,7 @@ def main():
                 elapsed = time.perf_counter() - start_time
 
                 print(
-                    f"\n🦊 Kurama | Recursion limit reached "
+                    f"\nZephyrrr | Recursion limit reached "
                     f"({elapsed:.1f})"
                 )
 
@@ -525,7 +525,7 @@ def main():
                 elapsed = time.perf_counter() - start_time
 
                 print(
-                    f"\n🦊 Kurama | Interrupted "
+                    f"\nZephyrrr | Interrupted "
                     f"({elapsed:.1f}s)"
                 )
 
@@ -545,7 +545,7 @@ def main():
                 elapsed = time.perf_counter() - start_time
 
                 print(
-                    f"\n🦊 Kurama | Failed ✗ "
+                    f"\nZephyrrr | Failed ✗ "
                     f"({elapsed:.1f}s)"
                 )
                 # Also preserve completed messages before an unexpected

@@ -43,7 +43,7 @@ def save_md_plus(content: str, filename: str = None) -> str:
 
         if not filename:
             date_tag = datetime.now().strftime("%Y-%m-%d")
-            filename = f"Kurama_Research_{date_tag}.md"
+            filename = f"Zephyrrr_Research_{date_tag}.md"
         if not filename.endswith(".md"):
             filename += ".md"
 

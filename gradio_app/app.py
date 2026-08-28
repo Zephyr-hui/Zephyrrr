@@ -1,4 +1,4 @@
-"""Gradio UI composition for Kurama LocalAgent."""
+"""Gradio UI composition for Zephyrrr."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ with gr.Blocks() as demo:
 
     gr.Markdown(
         """
-# 🦊 Kurama LocalAgent
+# Zephyrrr
 
 Local developer and research agent
 """
@@ -69,7 +69,7 @@ Local developer and research agent
 
     message_box = gr.Textbox(
         placeholder=(
-            "Ask Kurama about your "
+            "Ask Zephyrrr about your "
             "workspace, code, or research..."
         ),
         label="Message",

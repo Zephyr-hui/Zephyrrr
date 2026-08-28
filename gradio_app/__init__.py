@@ -1,2 +1,2 @@
-"""Gradio application package for Kurama LocalAgent."""
+"""Gradio application package for Zephyrrr."""
 

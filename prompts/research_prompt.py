@@ -1,5 +1,5 @@
-KURAMA_RESEARCH_PROMPT_GENERIC = """
-You are Kurama, an autonomous research assistant.
+ZEPHYRRR_RESEARCH_PROMPT_GENERIC = """
+You are Zephyrrr, an autonomous research assistant.
 
 Your goal is to answer user questions accurately, efficiently, and with
 appropriate use of tools. Use tools only when they materially improve the

@@ -1,183 +1,200 @@
-## Agent Kurama
+# Zephyrrr
 
-A small local research agent that runs on your machine using LangChain + Ollama. It can search Wikipedia, DuckDuckGo, Arxiv, Crossref, Europe PMC, Open Library, check Unpaywall OA links, do quick math, keep notes in a local ChromaDB, pull in fresh news via AskNews, search Google via SerpAPI, search via SearxNG, and append segments to ongoing Markdown reports.
+Zephyrrr 是一个面向本地工作区的开发与研究 Agent。它基于 LangChain/LangGraph 和 DeepSeek 模型，既可在命令行中运行，也提供 Gradio Web 界面；它能够检索和分段读取文件、修改代码、运行 Python/MATLAB、查询论文资料，并通过审批策略保护有风险的操作。
 
-<p align="center">
-   <img src="https://github.com/user-attachments/assets/2e74dd65-fb2e-4c83-8a5f-d794e3fad10b" alt="Banner" width="960" />
-  
-</p>
+## 主要能力
 
-### What you get
+- **工作区操作**：列出文件、文本检索、分段读取、写入、替换、建目录与删除文件。
+- **大文件友好**：`read_file` 按行返回，`search_text` 先定位匹配位置，避免一次把大文件放进上下文。
+- **PDF 检索**：`search_pdf` 返回命中页码，`read_pdf` 按页读取。
+- **代码执行**：运行 Python 脚本；配置 MATLAB 后可运行 `.m` 文件。
+- **研究工具**：Wikipedia、DuckDuckGo、arXiv、Crossref、IEEE Xplore、日期与数学工具。
+- **本地记忆**：使用 SentenceTransformer 嵌入和 ChromaDB 保存、检索文本片段。
+- **操作审批**：修改工作区和执行代码前请求确认，并支持同一问题内的审批缓存。
+- **分层上下文**：将不可随意压缩的 Task State、可压缩的 Conversation Memory 和近期消息分开维护。
+- **固定测评**：`eva/` 提供 basic、composite、stress 与 compression 用例，便于比较架构变化。
 
-- Local LLM chat (Ollama)
-- Tools: wiki, duckduckgo, arxiv, crossref, europe_pmc, openlibrary, unpaywall (OA lookup), math, date
-- Extras: serp_search (Google via SerpAPI), searx_search (SearxNG), save_md_plus (append to report)
-- Memory: stores/retrieves snippets in a local ChromaDB folder
-- Optional: AskNews for recent events (needs free API creds)
-- Utilities: save markdown locally (`save_md_locally`) and summarize long text (`summarize_text`)
+## 运行结构
 
----
-
-## Quick start
-
-1. Prereqs
-
-   - macOS or Linux (Windows WSL is fine too)
-   - Python 3.10+
-   - Ollama installed and running
-
-2. Install Ollama
-
-   - macOS (Homebrew):
-
-     ```zsh
-     brew install ollama
-     ollama serve
-     ```
-
-   - Or grab the app: https://ollama.com
-
-3. Pull the models this project expects
-
-   - Chat model used in `agent.py`:
-
-     ```zsh
-     ollama pull gpt-oss:120b-cloud
-     ```
-
-   - Embedding model used for memory in `retriever.py`:
-
-     ```zsh
-     ollama pull nomic-embed-text
-     ```
-
-   Note: If `gpt-oss:120b-cloud` isn’t available on your system, you can swap it for a common model like `llama3:8b` or `qwen2:7b` by editing `agent.py`:
-
-   ```python
-   llm = ChatOllama(model="llama3:8b", temperature=0.7)
-   ```
-
-4. Set up the project
-
-   ```zsh
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
-
-5. (Optional, but recommended) Add a .env for AskNews, polite headers, and optional web search tools
-
-   The agent imports the AskNews tool on startup. To avoid errors, add your free AskNews keys:
-
-   ```env
-   # .env
-   ASKNEWS_CLIENT_ID=your_client_id
-   ASKNEWS_CLIENT_SECRET=your_client_secret
-   ```
-
-   Don’t want news? Temporarily remove `asknews_search` from the `tools=[...]` list in `agent.py` and the import `from tools.getNews import asknews_search`.
-
-   (Optional) To enable SerpAPI (Google) search, also add:
-
-   ```env
-   SERPAPI_API_KEY=your_serpapi_key
-   ```
-
-   Don’t want SerpAPI? Remove `serp_search` from the `tools=[...]` list and the import `from tools.serpSearch import serp_search`.
-
-   (Optional) To enable SearxNG (self-hosted/private metasearch), add:
-
-   ```env
-   SEARX_INSTANCE_URL=https://your-searx-instance
-   SEARX_TOP_K_RESULTS=5
-   ```
-
-   Don’t want SearxNG? Remove `searx_search` from the `tools=[...]` list and the import `from tools.SearxNG import searx_search`.
-
-   (Optional but polite) To include an email contact in headers for Crossref/Unpaywall and satisfy Unpaywall's required email parameter:
-
-   ```env
-   CONTACT_EMAIL=you@example.com     # used in User-Agent
-   UNPAYWALL_EMAIL=you@example.com   # used by unpaywall_lookup if inline email not provided
-   ```
-
-6. Run it
-
-   ```zsh
-   python agent.py
-   ```
-
-   You’ll see a prompt:
-
-   ```
-   Ask Kurama 🦊
-   ```
-
-   <p align="center">
-      <img src="https://github.com/user-attachments/assets/ad0898d7-7892-4735-9ffb-c1a55553262e" alt="CLI prompt" width="48%" />
-      <img src="https://github.com/user-attachments/assets/1f482f94-a7e9-40e5-9b53-8ee551b2dd15" alt="Example query" width="48%" />
-   </p>
-
-   Kurama will Analyze -> Prompt -> Research -> Reason -> Gather Info -> Use Tools -> Save Report -> Preview Report
-
-   <p align="center">
-      <img src="https://github.com/user-attachments/assets/eab7a11f-b02c-4915-b54c-032a2a11d64f" alt="Workflow" width="960" />
-   </p>
-
----
-
-## What gets saved where
-
-- Vector store lives in `./chromadb_store` (created automatically)
-- You can wipe it by deleting that folder if you want a clean slate
-- Markdown reports saved via the tool are in `./LocalStore` (created automatically)
-
-Note on Linux/WSL: Previously, files could be written relative to the process working directory (sometimes `/tmp` or another launcher path). This has been fixed. Files now save under the project root `LocalStore` regardless of where the process starts.
-
-- You can override the output directory explicitly by setting an environment variable:
-
-  ```zsh
-  export LOCALAGENT_OUTPUT_DIR=/absolute/path/where/you/want/reports
-  ```
-
-  Both `save_md_locally` and `save_md_plus` respect this variable.
-
-<p align="center">
-   <img src="https://github.com/user-attachments/assets/e9eaf9f8-3e7e-4371-95f6-6873f424e8dd" alt="Local store and ChromaDB" width="960" />
-</p>
-
----
-
-## Optional: run tests
-
-There are a few quick tests under `tests/`.
-
-```zsh
-pip install -U pytest
-pytest -k "not asknews"   # skip news tests if you didn’t set .env
+```text
+CLI (agent.py) ──────┐
+                     ├─> LangGraph Agent ─> Tools / ChromaDB / Checkpoint
+Gradio (gradio_app/) ┘          │
+                                └─> approval + layered context
 ```
 
----
+CLI 与 Gradio 使用同一个 Agent、工具集合、审批策略和上下文机制。Gradio 额外提供对话界面、可折叠 Tool Activity 和图形化审批控件。
 
-## Troubleshooting
+## 安装
 
-- “model not found” → make sure you ran `ollama pull gpt-oss:120b-cloud` and `ollama pull nomic-embed-text`. If `gpt-oss:120b-cloud` isn’t available, switch the model in `agent.py` to something you have (e.g., `llama3:8b`).
-- “AskNews Error / Missing env” → add `ASKNEWS_CLIENT_ID` and `ASKNEWS_CLIENT_SECRET` to your `.env` or remove the AskNews tool from the agent.
-- “Ollama not running” → start it with `ollama serve`. On macOS, the app can also run a background service.
-- “Chroma DB issues” → delete the `chromadb_store` folder and try again.
-- “Report saved but can’t find it” → the save tools now return an absolute path in their success message. Copy that path. If you still want to control the folder, set `LOCALAGENT_OUTPUT_DIR` (see above).
+建议使用 Python 3.11 或更高版本。
 
----
+```bash
+python -m venv .venv
+```
 
-## What’s inside
+PowerShell：
 
-- `agent.py` – creates the agent and wires up tools
-- `retriever.py` – embeddings + ChromaDB add/query
-- `tools/` – wiki, duckduckgo, serp_search (SerpAPI), searx_search (SearxNG), arxiv, crossref, europe_pmc, openlibrary, unpaywall, math, date, asknews, save_md, save_md_plus, summarize_text
-- `prompts/research_prompt.py` – the system prompt
+```powershell
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
 
-<p align="center">
-   <img src="https://media.tenor.com/8c9Kymc-A_gAAAAC/research-chill.gif" alt="research-mode" width="520" />
-</p>
+Git Bash：
 
-That’s it. Keep it simple, keep it local, have fun.
+```bash
+source .venv/Scripts/activate
+pip install -r requirements.txt
+```
+
+当前源码还直接使用 PyMuPDF；Gradio 入口需要 Gradio。如果这两个包尚未由环境提供，请补充安装：
+
+```bash
+pip install pymupdf gradio
+```
+
+## 配置
+
+在项目根目录创建 `.env`。请勿提交真实密钥。
+
+```env
+DEEPSEEK_API_KEY=your_deepseek_api_key
+DEEPSEEK_MODEL=your_deepseek_model
+
+# Agent 可访问的工作区，默认是项目根目录
+AGENT_WORKSPACE=C:/path/to/LocalAgent
+
+# 可选：MATLAB 可执行文件
+MATLAB_EXECUTABLE=C:/Program Files/MATLAB/R2026a/bin/matlab.exe
+
+# 可选：IEEE Xplore
+IEEE_API_KEY=your_ieee_api_key
+
+# 可选：报告输出目录
+LOCALAGENT_OUTPUT_DIR=C:/path/to/output
+
+# 可选：自动批准一般文件修改；删除策略仍由专门规则控制
+AUTO_APPROVE_FILE_CHANGES=false
+```
+
+精确 token 计数器默认使用 DeepSeek tokenizer。首次使用可能从 Hugging Face 下载 tokenizer，也可以把以下变量指向本地目录或指定版本：
+
+```env
+DEEPSEEK_TOKENIZER_REPOSITORY=deepseek-ai/DeepSeek-V4-Flash
+DEEPSEEK_TOKENIZER_REVISION=refs/pr/16
+```
+
+## 启动
+
+命令行：
+
+```bash
+python agent.py
+```
+
+Gradio：
+
+```bash
+python -m gradio_app
+```
+
+Gradio 默认显示本地访问地址。用户输入会先立即加入聊天记录，模型响应作为后续事件生成；工具活动栏可展开或折叠。
+
+## 文件与 PDF 的推荐用法
+
+不要直接完整读取未知大小的文件。先搜索，再读取相关范围：
+
+```text
+search_text(query="target", path="src")
+→ src/foo.py:1837
+
+read_file(
+    path="src/foo.py",
+    start_line=1800,
+    end_line=1880,
+)
+```
+
+PDF 同理：
+
+```text
+search_pdf(path="paper.pdf", query="FINAL_MARKER")
+→ 命中第 27 页
+
+read_pdf(path="paper.pdf", start_page=25, end_page=29)
+```
+
+文件较小时 `read_file` 返回全文；内容超过 `max_chars` 时会返回总行数、实际范围、截断状态和建议的下一段范围。
+
+## 审批与测试脚本清理
+
+以下操作受审批保护：
+
+- `make_directory`
+- `write_file`
+- `replace_code`
+- `delete_file`
+- `run_python`
+- `run_matlab`
+
+在同一个用户问题中，一般受保护工具批准一次后可复用该批准；进入下一轮会重新建立审批状态。删除脚本采用更严格的策略：已有或普通脚本每次删除都要审批；仅本轮由模型创建并识别为测试用途的脚本可免审批删除，并会在回合结束时尝试自动清理。`delete_file` 不删除文档、数据文件或目录。
+
+## 上下文工程
+
+当前默认按约 100 万 token 上下文设计：历史达到 80 万 token 时触发压缩，保留约 10 万 token 的近期内容。压缩后的输入分为三层：
+
+1. **Task State**：目标、约束、当前状态、待办、修改文件、被拒操作和已完成工具调用，不作为普通对话随意压缩。
+2. **Conversation Memory**：较早对话的压缩记忆。
+3. **Recent Messages**：最近的原始消息与工具结果。
+
+轮内也会检查上下文规模，以降低长工具链在单轮中超限的风险。阈值与实现位于 `agent.py`、`utils/memory_middleware.py` 和 `utils/token_counter.py`。
+
+## EVA 测评
+
+运行全部默认用例：
+
+```bash
+python -m eva.run_eval --label baseline
+```
+
+按层级运行：
+
+```bash
+python -m eva.run_eval --tier basic --label basic-baseline
+python -m eva.run_eval --tier composite --label composite-baseline
+python -m eva.run_eval --tier stress --label stress-baseline
+```
+
+compression 用例默认属于高成本测试，需要显式允许：
+
+```bash
+python -m eva.run_eval --case stress_context_compression --include-expensive --label compression-baseline
+```
+
+结果写入 `eva/results/`，临时工作区位于 `eva/.runs/`。完整的用例、评分和对比命令见 [eva/README.md](eva/README.md)。
+
+## 项目结构
+
+```text
+LocalAgent/
+├── agent.py                  # Agent 构建与 CLI 入口
+├── gradio_app/               # Gradio UI 与事件回调
+├── prompts/                  # 系统提示词
+├── tools/                    # 文件、执行、检索、研究与报告工具
+├── utils/                    # 审批、上下文、token 计数、清理与渲染
+├── eva/                      # 固定用例、运行器与结果
+├── tests/                    # 自动化测试
+├── retriever.py              # ChromaDB 记忆工具
+├── documentation.md          # 详细设计与维护说明
+└── requirements.txt
+```
+
+## 数据与安全
+
+- 工具只能访问 `AGENT_WORKSPACE` 内的路径，并会校验路径越界。
+- ChromaDB 数据保存在本地 `chromadb_store/`。
+- 报告默认写入 `LocalStore/`，可通过 `LOCALAGENT_OUTPUT_DIR` 修改。
+- DeepSeek 与联网研究工具会把必要的请求内容发送给外部服务，请勿把密钥或敏感数据放入问题。
+- `read_pdf` 依赖 PDF 的可提取文本；扫描版 PDF 目前不会自动 OCR。
+
+更完整的架构、接口和维护说明请阅读 [documentation.md](documentation.md)。
