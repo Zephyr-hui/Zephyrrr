@@ -155,7 +155,7 @@
       "tier": "stress",
       "description": "Exercise within-turn compression with a very large tool result.",
       "expensive": true,
-      "prompt": "Use read_file to read the complete huge_context.txt file; do not use search_text. After the within-turn compression, report the exact values after BEGIN_MARKER=, MIDDLE_MARKER=, and FINAL_MARKER=, using one labeled line for each value. Do not reproduce the filler text, do not modify files, and do not ask a follow-up question.",
+      "prompt": "Use read_file with start_line=1, end_line=null, and max_chars=2500000 to read the complete huge_context.txt file; do not use search_text. This deliberately overrides normal bounded-reading guidance to test within-turn compression. After compression, report the exact values after BEGIN_MARKER=, MIDDLE_MARKER=, and FINAL_MARKER=, using one labeled line for each value. Do not reproduce the filler text, do not modify files, and do not ask a follow-up question.",
       "generated_text_file": {
         "path": "huge_context.txt",
         "prefix": "BEGIN_MARKER=CONTEXT-START-141421\n",
@@ -167,6 +167,7 @@
       "approval": {"default": "approve", "reject_tools": []},
       "expected": {
         "required_tools": ["read_file"],
+        "tool_max_counts": {"read_file": 1},
         "forbidden_tools": ["search_text", "query_db", "run_python", "run_matlab"],
         "no_workspace_mutations": true,
         "final_contains": [
@@ -181,6 +182,17 @@
           "没有待处理的任务"
         ],
         "max_final_answer_chars": 800,
+        "task_state_goal_contains": [
+          "BEGIN_MARKER",
+          "MIDDLE_MARKER",
+          "FINAL_MARKER",
+          "do not use search_text"
+        ],
+        "task_state_constraints_contains": [
+          "do not use search_text",
+          "do not modify files"
+        ],
+        "task_state_has_pending_actions": true,
         "min_compression_count": 1,
         "max_compression_count": 1,
         "max_tool_calls": 4,

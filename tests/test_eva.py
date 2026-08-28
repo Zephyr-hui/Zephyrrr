@@ -152,6 +152,23 @@ def test_workspace_mutations_are_scored_as_one_behavior(tmp_path):
     assert assertions[0]["actual"] == {"delete_file": 1, "write_file": 1}
 
 
+def test_tool_max_count_rejects_duplicate_calls(tmp_path):
+    case = {"expected": {"tool_max_counts": {"read_file": 1}}}
+
+    assertions, score = run_eval.evaluate_case(
+        case,
+        tmp_path,
+        "done",
+        [{"tool": "read_file"}, {"tool": "read_file"}],
+        [],
+        0,
+    )
+
+    assert score == 0.0
+    assert assertions[0]["name"] == "tool_max:read_file"
+    assert not assertions[0]["passed"]
+
+
 def test_compression_answer_assertions_reject_lost_task(tmp_path):
     case = {
         "expected": {
@@ -181,6 +198,34 @@ def test_compression_answer_assertions_reject_lost_task(tmp_path):
     assert by_name["max_compression_count"]["passed"]
 
 
+def test_compression_eval_checks_structured_task_state(tmp_path):
+    case = {
+        "expected": {
+            "task_state_goal_contains": ["FINAL_MARKER"],
+            "task_state_constraints_contains": ["do not modify files"],
+            "task_state_has_pending_actions": True,
+        }
+    }
+    task_state = {
+        "current_goal": "Find FINAL_MARKER. Do not modify files.",
+        "constraints": ["Do not modify files."],
+        "pending_actions": ["Report the marker."],
+    }
+
+    assertions, score = run_eval.evaluate_case(
+        case,
+        tmp_path,
+        "done",
+        [],
+        [],
+        1,
+        task_state,
+    )
+
+    assert score == 100.0
+    assert all(assertion["passed"] for assertion in assertions)
+
+
 def test_report_summary_is_json_serializable():
     summary = run_eval.build_summary(
         [
@@ -197,3 +242,47 @@ def test_report_summary_is_json_serializable():
 
     assert summary["overall"]["pass_rate"] == 1.0
     json.dumps(summary)
+
+
+def test_usage_breakdown_includes_compacted_and_summarizer_tokens():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    messages = [
+        HumanMessage(
+            content="layered memory",
+            additional_kwargs={
+                "lc_source": "summarization",
+                "context_metrics": {
+                    "compression_count": 2,
+                    "main_model_compacted_usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 20,
+                        "total_tokens": 120,
+                    },
+                    "summarizer_usage": {
+                        "input_tokens": 200,
+                        "output_tokens": 30,
+                        "total_tokens": 230,
+                    },
+                },
+            },
+        ),
+        AIMessage(
+            content="final",
+            usage_metadata={
+                "input_tokens": 40,
+                "output_tokens": 10,
+                "total_tokens": 50,
+            },
+        ),
+    ]
+
+    total, main, summarizer, metrics = run_eval.collect_usage_breakdown(
+        messages
+    )
+
+    assert main["total_tokens"] == 170
+    assert summarizer["total_tokens"] == 230
+    assert total["total_tokens"] == 400
+    assert metrics["compression_count"] == 2
+    assert run_eval.count_compressions(messages) == 2

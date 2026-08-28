@@ -28,6 +28,7 @@ from tools.file_tools import (
     read_pdf,
     replace_code,
     run_python,
+    search_pdf,
     search_text,
     write_file,
 )
@@ -83,6 +84,7 @@ AGENT_TOOLS = [
     list_files,
     search_text,
     read_file,
+    search_pdf,
     read_pdf,
     write_file,
     delete_file,
@@ -112,14 +114,24 @@ HISTORY_TOKENS_TO_KEEP = 100_000
 SUMMARY_INPUT_TOKEN_LIMIT = 750_000
 
 MEMORY_SUMMARY_PROMPT = """
-Convert the Agent conversation below into durable working memory. The summary
-will replace the older messages, so preserve the user's goals and constraints,
-important conclusions, inspected or modified files, code changes, meaningful
-tool calls and results, errors and verification results, decisions already
-made, and unfinished work with concrete next steps. Remove conversational
-filler. Respond only with the compact working memory.
+The current task state below is maintained separately and is authoritative.
+Do not rewrite, reinterpret, or replace it in the conversation memory.
 
-Messages to summarize:
+Current task state:
+{task_state}
+
+If completed_tool_calls is non-empty, treat those calls as successful and do
+not recommend or imply that the same call should run again. When their results
+contain the facts needed for the current goal, make the conversation memory
+explicit enough that the main model can answer immediately.
+
+Convert the older conversation below into compact durable conversation memory.
+Preserve relevant findings, decisions, implementation details, tool results,
+errors, verification results, and background needed to complete the current
+goal. Remove filler and avoid duplicating the task state. Respond only with
+the compressed earlier context.
+
+Older conversation and tool-result samples:
 {messages}
 """
 
