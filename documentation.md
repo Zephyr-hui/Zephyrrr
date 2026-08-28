@@ -1,306 +1,393 @@
-# LocalAgent Documentation
+# Zephyrrr 技术文档
 
-This document explains what the project does, how it is structured, how to set it up on a new machine, how it runs, and how to customize it. The language here is intentionally simple and direct.
+本文档描述当前项目的实际架构、关键接口、审批规则、上下文工程和测评流程。快速安装与常用命令见 [README.md](README.md)。
 
-## 1. What this project is
+## 1. 项目定位
 
-LocalAgent is a small research assistant that runs on your computer. It uses an Ollama local language model with LangChain tools to:
-- search Wikipedia and the web
-- look up arXiv papers
-- do simple math
-- store and retrieve notes in a local vector database (ChromaDB)
-- optionally read recent news using AskNews
-- search Google via SerpAPI (optional)
-- search via SearxNG (optional)
-- append segments to an ongoing Markdown report
+Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负责规划和选择工具，工具负责访问文件、执行代码、检索资料和保存记忆；LangGraph checkpoint 维护同一 `thread_id` 下的会话状态。
 
-The agent produces a Markdown answer. The terminal renders this Markdown so it is easy to read.
+项目提供两个入口：
 
-## 2. How it works (high level)
+- `agent.py`：终端交互入口，同时也是 Agent 的唯一构建来源。
+- `gradio_app/`：Web 界面，导入 `agent.py` 中的 Agent 和共享逻辑，不单独维护另一套能力。
 
-1. `agent.py` loads environment variables, builds an Ollama chat model, and wires a set of tools.
-2. When you type a question, the agent decides which tools to call and in what order.
-3. The tools return data. The agent composes a final Markdown answer.
-4. The final Markdown is rendered in the terminal with an orange border using the Rich library. If Rich is not available, it prints plain text.
-5. During tool execution, plain terminal messages show when a task starts and whether it completes or fails.
+因此两种入口的模型、工具、上下文中间件和安全策略保持一致，差别主要在事件处理和展示方式。
 
-## 3. Code structure
+## 2. 核心技术栈
 
-- `agent.py` — program entry point. Creates the LangChain agent, configures tools, and renders the final Markdown.
-- `prompts/research_prompt.py` — the system prompt that describes how the agent should work.
-- `tools/` — individual tools the agent can call:
-  - `wiki.py` — Wikipedia summary
-  - `duckduckgo.py` — DuckDuckGo search and search results
-  - `serpSearch.py` — SerpAPI (Google) web search (requires `SERPAPI_API_KEY`)
-  - `SearxNG.py` — SearxNG metasearch (requires `SEARX_INSTANCE_URL`, optional `SEARX_TOP_K_RESULTS`)
-  - `arxiv_tool.py` — arXiv paper lookup
-  - `crossref.py` — Crossref works/DOI metadata (no key; supports rows/sort)
-  - `unpaywall.py` — Open-access lookup for a DOI (requires an email parameter or `UNPAYWALL_EMAIL`)
-  - `europe_pmc.py` — Europe PMC biomedical literature search (no key; supports pageSize)
-  - `openlibrary.py` — Open Library book/works search (no key; supports limit)
-  - `math.py` — simple math evaluation
-  - `getDate.py` — get the current date
-  - `getNews.py` — AskNews search (requires API credentials)
-  - `save_md.py` — save Markdown output locally as files
-  - `save_md_plus.py` — append timestamped sections to a Markdown report under `./LocalStore`
-  - `summarize_text.py` — summarize long text using the local model
-- `retriever.py` — functions to store and retrieve text from a local ChromaDB using Ollama embeddings.
-- `store/chromadb.py` — sets up a persistent ChromaDB collection in `./chromadb_store`.
-- `utils/markdown_render.py` — renders Markdown in the terminal using Rich with an orange border. Falls back to plain printing when Rich is not installed.
-- `tests/` — small tests for math, wiki, duckduckgo, arxiv, and AskNews.
+- **模型**：`langchain-deepseek` 的 `ChatDeepSeek`
+- **Agent 编排**：LangChain / LangGraph
+- **会话状态**：LangGraph checkpointer 与 `thread_id`
+- **Web UI**：Gradio
+- **本地向量记忆**：ChromaDB + SentenceTransformer
+- **精确 token 计数**：Transformers tokenizer
+- **终端渲染**：Rich
+- **PDF 文本提取**：PyMuPDF
 
-## 4. Requirements
+聊天模型由 `DEEPSEEK_MODEL` 选择。主模型温度为 `0.3`，摘要模型温度为 `0.1`，便于在工具规划中保留一定灵活性，同时提高结构化摘要的稳定性。
 
-- macOS or Linux. Windows works with WSL.
-- Python 3.10 or newer.
-- Ollama installed and running (for the chat model and embeddings).
-- Internet connection for web tools (Wikipedia, DuckDuckGo, arXiv, AskNews).
+## 3. 请求生命周期
 
-Python dependencies are listed in `requirements.txt`. A new dependency used for terminal rendering is `rich`.
+一次用户问题大致经过以下过程：
 
-## 5. Install
-
-Create a virtual environment and install Python dependencies.
-
-```zsh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+```text
+创建本轮 thread / approval state
+        ↓
+加入用户消息
+        ↓
+Agent 规划并调用工具
+        ↓
+需要时暂停并请求审批
+        ↓
+记录工具结果与 Task State
+        ↓
+轮内检查 token，必要时压缩
+        ↓
+生成最终回答
+        ↓
+自动清理本轮测试脚本并结束本轮状态
 ```
 
-Install Ollama and start it. On macOS with Homebrew:
+CLI 和 Gradio 都为会话维护 `thread_id`。它用于 checkpoint 连续性，但审批缓存仍以“当前用户问题”为边界，不会因为复用 thread 而永久放行。
 
-```zsh
-brew install ollama
-ollama serve
-```
+## 4. Agent 与工具注册
 
-You can also download the app from https://ollama.com.
+`agent.py` 中的 `AGENT_TOOLS` 是当前工具清单。新增工具时，需要先实现工具，再显式放入该列表；仅定义函数不会使模型自动获得该工具。
 
-## 6. Models to pull with Ollama
+### 4.1 文件工具
 
-This project expects two models:
+文件工具集中在 `tools/file_tools.py`，所有路径都必须位于 `AGENT_WORKSPACE` 内。
 
-- Chat model used in `agent.py`:
+#### `list_files`
 
-```zsh
-ollama pull gpt-oss:120b-cloud
-```
+列出工作区中的文件和目录，用于了解项目结构。应避免把大型目录树无选择地加入上下文。
 
-- Embedding model used for memory in `retriever.py`:
-
-```zsh
-ollama pull nomic-embed-text
-```
-
-If `gpt-oss:120b-cloud` is not available on your system, change the model in `agent.py` to another model you already have locally, for example `llama3:8b` or `qwen2:7b`:
+#### `search_text`
 
 ```python
-from langchain_ollama import ChatOllama
-llm = ChatOllama(model="llama3:8b", temperature=0.7)
+search_text(
+    query: str,
+    path: str = ".",
+    max_results: int = 50,
+)
 ```
 
-## 7. Configuration
+只读搜索工具。它递归搜索文件内容并返回 `文件:行号` 与匹配片段，适合在读取大型文件前定位范围。
 
-AskNews is optional but is imported by default. To avoid startup errors, set the following environment variables in a `.env` file at the project root:
+#### `read_file`
 
-```env
-ASKNEWS_CLIENT_ID=your_client_id
-ASKNEWS_CLIENT_SECRET=your_client_secret
+```python
+read_file(
+    path: str,
+    start_line: int = 1,
+    end_line: int | None = None,
+    max_chars: int = 12000,
+)
 ```
 
-If you do not plan to use AskNews, remove the import and tool from `agent.py`:
+小文件直接返回全文。大文件或指定范围超过 `max_chars` 时，返回：
 
-- Remove `from tools.getNews import asknews_search`.
-- Remove `asknews_search` from the `tools=[...]` list passed to `create_agent`.
+- 文件名和总行数；
+- 实际返回的起止行；
+- 是否截断；
+- 建议的下一段范围。
 
-SerpAPI (Google search) is also optional. To enable it, add this to your `.env`:
+`start_line` 从 1 开始。推荐先调用 `search_text`，再只读取命中位置附近的行。
 
-```env
-SERPAPI_API_KEY=your_serpapi_key
+#### `write_file`
+
+写入指定文件。它属于修改操作，默认进入审批策略，并会登记本轮创建或修改的文件。
+
+#### `replace_code`
+
+用精确匹配方式替换现有文本。适合小范围编辑，避免整文件重写。
+
+#### `make_directory`
+
+在工作区内创建目录。
+
+#### `delete_file`
+
+删除单个指定脚本，不用于删除文档、数据文件或目录。已有或普通脚本必须每次审批；本轮由模型生成且被识别为测试脚本的文件可以免审批清理。
+
+### 4.2 PDF 工具
+
+#### `search_pdf`
+
+```python
+search_pdf(
+    path: str,
+    query: str,
+    max_results: int = 20,
+)
 ```
 
-If you don’t plan to use SerpAPI, remove the tool from `agent.py`:
+搜索单个 PDF 的可提取文本，返回命中页码和附近内容。该操作只读。
 
-- Remove `from tools.serpSearch import serp_search`.
-- Remove `serp_search` from the `tools=[...]` list passed to `create_agent`.
+#### `read_pdf`
 
-SearxNG is also optional (useful for private/self-hosted web search). To enable it, add this to your `.env`:
-
-```env
-SEARX_INSTANCE_URL=https://your-searx-instance
-SEARX_TOP_K_RESULTS=5
+```python
+read_pdf(
+    path: str,
+    start_page: int = 1,
+    end_page: int = 5,
+)
 ```
 
-If you don’t plan to use SearxNG, remove the tool from `agent.py`:
-Crossref / Unpaywall polite usage
+按页返回 PDF 文本，页码从 1 开始。应优先使用 `search_pdf` 定位页码，再读取较小范围。扫描图片型 PDF 如果没有文本层，需要另行 OCR。
 
-- No API keys are required. For polite and rate-limit-friendly requests, you can set an email for the User-Agent header:
+### 4.3 执行工具
 
-```env
-# Used in tool headers for polite API usage
-CONTACT_EMAIL=you@example.com
+- `run_python`：执行工作区内的 Python 脚本。
+- `run_matlab`：通过 `MATLAB_EXECUTABLE` 指定的 MATLAB 执行 `.m` 脚本。
 
-# For Unpaywall's required email query parameter
-UNPAYWALL_EMAIL=you@example.com
+两者都可能执行任意代码，因此每轮首次调用需要审批。审批说明只展示工具名和目标文件，避免把完整代码或参数铺满界面。
+
+### 4.4 研究与辅助工具
+
+- `wiki_search`：Wikipedia 摘要。
+- `duck_duck_go_search` / `duck_duck_go_search_results`：网页检索。
+- `arxiv_search`：arXiv 论文检索。
+- `crossref_search`：Crossref 元数据与 DOI 检索。
+- `ieee_xplore_search`：IEEE Xplore 检索，需要 `IEEE_API_KEY`。
+- `smart_math`：简单数学计算。
+- `get_current_date`：当前日期。
+- `save_md_locally`：保存 Markdown 报告。项目中另有 `save_md_plus` 追加模块，但当前未注册到 `AGENT_TOOLS`。
+- `summarize_text`：显式文本摘要工具；会话自动压缩由上下文中间件处理。
+
+### 4.5 本地向量记忆
+
+`retriever.py` 提供向 ChromaDB 添加文本和查询相似文本的工具。数据库默认位于 `chromadb_store/`。嵌入模型在首次使用时可能下载到 Hugging Face 缓存；Windows 不支持缓存符号链接时，项目会关闭相应警告，文件仍可正常使用，只是可能占用更多磁盘空间。
+
+## 5. 审批策略
+
+审批逻辑由 LangGraph 的 `HumanInTheLoopMiddleware` 与 `utils/approval_policy.py`、`gradio_app/callbacks.py` 共同实现。
+
+受保护操作包括：
+
+```text
+make_directory
+write_file
+replace_code
+delete_file
+run_python
+run_matlab
 ```
 
-Notes:
+### 5.1 同轮审批缓存
 
-- `unpaywall_lookup` requires an email. Provide inline as `email=you@example.com` or set `UNPAYWALL_EMAIL`.
-- `crossref_search` accepts inline params like `rows=20 sort=relevance order=desc`.
-- `europe_pmc_search` accepts `pageSize=10`.
-- `openlibrary_search` accepts `limit=10`.
+对 `make_directory`、`write_file`、`replace_code`、`run_python` 和 `run_matlab`：
 
-- Remove `from tools.SearxNG import searx_search`.
-- Remove `searx_search` from the `tools=[...]` list passed to `create_agent`.
+1. 当前用户问题中第一次出现该工具时请求审批；
+2. 用户批准后，本轮再次调用同一工具可直接继续；
+3. 用户提出下一个问题时清空本轮缓存，再次请求审批。
 
-## 8. Run
+缓存按工具类型记录，不应跨不同评测 run 或不同用户问题污染。
 
-Start the agent:
+### 5.2 删除的特殊规则
 
-```zsh
+`delete_file` 不采用“一次批准、本轮全部放行”的普通缓存规则：
+
+- 删除现有脚本或用户指定的普通脚本：每次都必须审批；
+- 删除本轮由模型创建并登记的测试脚本：允许免审批；
+- 回合结束后仍存在的本轮测试脚本：自动清理器再次尝试删除。
+
+是否免审批不只由文件名判断，还要求文件属于当前轮创建记录，从而避免把已有文件误认为临时测试文件。
+
+## 6. 分层上下文工程
+
+旧消息不会简单地全部交给通用摘要。当前输入分为三层：
+
+### 6.1 Task State
+
+Task State 是任务执行事实，不能随普通对话自由压缩，主要字段包括：
+
+```python
+{
+    "current_goal": "...",
+    "constraints": ["..."],
+    "status": "...",
+    "pending_actions": ["..."],
+    "files_modified": ["..."],
+    "rejected_operations": ["..."],
+    "completed_tool_calls": ["..."],
+}
+```
+
+`completed_tool_calls` 保存工具调用指纹，帮助模型识别已经完成的只读操作，减少同一个问题中重复搜索、重复读取和无效 token 消耗。
+
+### 6.2 Conversation Memory
+
+较早的对话被整理为压缩记忆，保留决定、重要发现、文件位置和未完成事项，省略重复措辞、大段原始工具输出和已经失效的探索过程。
+
+### 6.3 Recent Messages
+
+最近消息以原始形式保留，使模型仍能看到当前问题、近期工具调用及其精确结果。
+
+最终上下文的逻辑形式为：
+
+```text
+System Prompt
+Current Task State
+Compressed Earlier Context
+Recent Messages
+```
+
+### 6.4 token 阈值与轮内压缩
+
+当前参数位于 `agent.py`：
+
+```python
+HISTORY_TOKEN_LIMIT = 800_000
+HISTORY_TOKENS_TO_KEEP = 100_000
+SUMMARY_INPUT_TOKEN_LIMIT = 750_000
+```
+
+历史达到约 80 万 token 时触发压缩，并保留约 10 万 token 的近期内容。摘要输入还会进行头部、中部和尾部采样，防止只保留开头而丢失后段关键标记。中间件在工具循环期间也检查规模，因此压缩不限于用户回合之间。
+
+`utils/token_counter.py` 使用与模型匹配的 tokenizer 计算消息、工具调用与结构化字段，而不是用字符数进行粗略估算。运行指标区分主模型 token、摘要模型 token 和压缩次数，便于 EVA 对比。
+
+## 7. CLI 与 Gradio
+
+### 7.1 CLI
+
+运行：
+
+```bash
 python agent.py
 ```
 
-Type a question when prompted. The terminal will show live status lines while each tool runs. When the answer is ready, it will render as Markdown inside a panel. If Rich is not installed, the Markdown will be printed as plain text.
+CLI 使用 Rich 渲染最终 Markdown。审批发生时会显示精简的操作描述，并接收批准或拒绝决定。
 
-## 9. How the output is rendered
+### 7.2 Gradio
 
-The final answer is Markdown. `utils/markdown_render.py` uses the Rich library to:
+运行：
 
-- parse and format Markdown
-- draw an orange border panel
-- apply a simple theme for headings, links, and code blocks
-
-If Rich is not available, the code prints the raw Markdown string. You can install Rich by ensuring it is included in `requirements.txt` and running `pip install -r requirements.txt`.
-
-## 10. What gets saved
-
-- ChromaDB data is stored in `./chromadb_store`. This folder is created automatically.
-- To reset local memory, delete the `chromadb_store` folder.
-- Markdown reports saved by the agent (using `save_md_locally`) are stored under `./LocalStore`. This folder is created automatically. Filenames end with `.md` and default to a timestamped pattern when not provided.
-- Incremental research notes appended by `save_md_plus` are also stored under `./LocalStore`. Each call adds a `---` divider with a `Segment added <timestamp>` heading so multiple runs build one continuous report.
-
-## 11. Tests
-
-There are a few small tests under `tests/`.
-
-```zsh
-pip install -U pytest
-pytest -k "not asknews"   # skip AskNews tests if you did not set the .env
+```bash
+python -m gradio_app
 ```
 
-Some tests reach external services and may take time or fail without an internet connection.
+相关文件：
 
-## 12. Troubleshooting
+- `gradio_app/app.py`：界面布局与事件连接。
+- `gradio_app/callbacks.py`：提交消息、流式执行、审批和回合清理。
+- `gradio_app/__main__.py`：模块启动入口。
 
-- Model not found
-  - Make sure you pulled the models with Ollama: `gpt-oss:120b-cloud` and `nomic-embed-text`.
-  - If the chat model is not available on your system, change the model name in `agent.py` to one you have locally, such as `llama3:8b`.
-- AskNews errors
-  - Set `ASKNEWS_CLIENT_ID` and `ASKNEWS_CLIENT_SECRET` in `.env`, or remove the AskNews tool from the agent.
-- Ollama not running
-  - Start it with `ollama serve` or launch the Ollama app.
-- ChromaDB issues
-  - Delete the `chromadb_store` folder and run again. It will be recreated.
-- Markdown prints without a panel
-  - Install the `rich` package and make sure your virtual environment is active.
+提交问题被拆成两个事件：第一个事件立即清空输入框并显示用户消息；第二个事件运行模型并逐步更新 AI 回复和 Tool Activity。Tool Activity 使用可折叠区域，不在无活动时固定占用大块高度。
 
-## 13. Customization
+## 8. 配置项
 
-- Change the chat model
-  - Edit `agent.py` and set `ChatOllama(model="...")` to a model that is already pulled on your machine.
-- Remove a tool
-  - Remove the corresponding import and remove it from the `tools=[...]` list in `agent.py`.
-- Adjust tool progress messages
-  - Edit the `print` calls in the corresponding tool module.
-- Adjust the Markdown theme or border
+常用环境变量如下：
 
-  - Edit `utils/markdown_render.py`. The color theme and panel style are defined in `_get_console()` and in the `Panel(...)` call.
+| 变量 | 必需 | 用途 |
+|---|---:|---|
+| `DEEPSEEK_API_KEY` | 是 | DeepSeek API 密钥 |
+| `DEEPSEEK_MODEL` | 建议 | 主模型与摘要模型名称 |
+| `AGENT_WORKSPACE` | 否 | 限制文件工具访问的根目录 |
+| `MATLAB_EXECUTABLE` | 仅 MATLAB | MATLAB 可执行文件路径 |
+| `IEEE_API_KEY` | 仅 IEEE | IEEE Xplore API 密钥 |
+| `LOCALAGENT_OUTPUT_DIR` | 否 | Markdown 报告目录 |
+| `AUTO_APPROVE_FILE_CHANGES` | 否 | 非交互场景的一般修改审批设置 |
+| `DEEPSEEK_TOKENIZER_REPOSITORY` | 否 | tokenizer 仓库或本地目录 |
+| `DEEPSEEK_TOKENIZER_REVISION` | 否 | tokenizer 版本 |
 
-- Change behavior of `save_md_locally`
+`.env` 只应保存在本地，仓库中使用 `.env.template` 提供无密钥示例。
 
-  - Edit `tools/save_md.py`. You can change the base directory (`./LocalStore`) or filename rules.
+## 9. EVA 回归测评
 
-- Change behavior of `save_md_plus`
+`eva/` 用固定工作区、固定 prompt、审批决策和硬条件评价 Agent。用例分为：
 
-  - Edit `tools/save_md_plus.py`. It appends a timestamped section to an existing Markdown file (creates it if missing). You can adjust the default filename pattern or the section header format.
+- **basic**：单工具或单一能力，例如读取标记、删除指定脚本。
+- **composite**：多工具协作，例如修复代码并清理测试脚本、审批缓存、拒绝执行。
+- **stress**：大文件定位、重复行为控制、上下文压缩和长流程稳定性。
 
-- Change behavior of `summarize_text`
-  - Edit `tools/summarize_text.py`. It uses `ChatOllama(model="gpt-oss:120b-cloud", temperature=0.4)` and formats a Markdown summary with a Key Takeaway section. Replace the model name with one you have locally if needed, or adjust the prompt.
+常用命令：
 
-## 14. Security and privacy
-
-- The vector store is saved locally in `./chromadb_store`.
-- Web tools send queries to external services. Review the code in `tools/` to understand what is being sent and what libraries are used.
-- Do not store secrets in code. Use the `.env` file for AskNews credentials.
-
-## 15. Limitations and notes
-
-- Tool results come from public web sources and may change.
-- The quality of answers depends on the local model and the connectivity of the tools you use.
-- Large chat models may require significant memory and disk space. Choose a model that fits your machine.
-
-## 16. Directory overview
-
+```bash
+python -m eva.run_eval --tier basic --label basic-baseline
+python -m eva.run_eval --tier composite --label composite-baseline
+python -m eva.run_eval --tier stress --label stress-baseline
 ```
+
+单独运行高成本上下文压缩用例：
+
+```bash
+python -m eva.run_eval \
+  --case stress_context_compression \
+  --include-expensive \
+  --label compression-baseline
+```
+
+在 Git Bash 中，续行符 `\` 必须是该行最后一个字符，后面不能有空格；也可以把命令写在一行。PowerShell 应使用反引号续行或直接写成一行。
+
+报告同时生成 Markdown 和 JSON，记录成功率、得分、耗时、token、工具轨迹、审批次数和硬条件结果。架构改动前后应使用不同 `--label`，再运行比较命令。完整参数见 [eva/README.md](eva/README.md)。
+
+## 10. 测试与验证
+
+运行测试：
+
+```bash
+python -m pytest -q
+```
+
+部分研究工具测试依赖网络和 API 密钥；离线验证时应优先运行文件工具、审批策略、token 计数、上下文中间件、Gradio 回调和 EVA 运行器相关测试。修改 Agent 架构后，至少应重新运行 composite 与 stress 基线，而不只依赖单元测试。
+
+## 11. 目录说明
+
+```text
 LocalAgent/
-├─ agent.py
-├─ retriever.py
-├─ requirements.txt
-├─ README.md
-├─ documentation.md
-├─ prompts/
-│  └─ research_prompt.py
-├─ tools/
-│  ├─ wiki.py
-│  ├─ duckduckgo.py
-│  ├─ serpSearch.py
-│  ├─ SearxNG.py
-│  ├─ arxiv_tool.py
-│  ├─ crossref.py
-│  ├─ unpaywall.py
-│  ├─ europe_pmc.py
-│  ├─ openlibrary.py
-│  ├─ math.py
-│  ├─ getDate.py
-│  ├─ getNews.py
-│  ├─ save_md.py
-│  ├─ save_md_plus.py
-│  └─ summarize_text.py
-├─ store/
-│  └─ chromadb.py
-├─ utils/
-│  └─ markdown_render.py
-├─ chromadb_store/    # created at runtime
-└─ tests/
-   ├─ test_math.py
-   ├─ test_wiki.py
-   ├─ test_duckduckgo.py
-   ├─ test_arxiv.py
-  ├─ test_asknews.py
-  ├─ test_save_md_plus.py
-  └─ test_serpsearch.py
+├── agent.py
+├── retriever.py
+├── gradio_app/
+│   ├── app.py
+│   ├── callbacks.py
+│   └── __main__.py
+├── prompts/
+│   └── research_prompt.py
+├── tools/
+│   ├── file_tools.py
+│   ├── matlab_tools.py
+│   ├── summarize_text.py
+│   └── ...
+├── utils/
+│   ├── approval_policy.py
+│   ├── memory_middleware.py
+│   ├── script_cleanup.py
+│   ├── token_counter.py
+│   └── markdown_render.py
+├── eva/
+│   ├── cases/
+│   ├── fixtures/
+│   ├── results/
+│   └── run_eval.py
+├── tests/
+├── chromadb_store/          # 运行时本地向量库
+└── LocalStore/              # 默认 Markdown 输出目录
 ```
 
-## 17. Questions and answers
+## 12. 扩展与维护建议
 
-**How do I change the model quickly?**  
-Open `agent.py` and edit the `ChatOllama(model=...)` line. Pull that model with Ollama before running.
+### 新增工具
 
-**How do I reset memory?**  
-Delete the `chromadb_store` folder.
+1. 在 `tools/` 中实现带清晰类型和 docstring 的工具；
+2. 在 `agent.py` 导入并加入 `AGENT_TOOLS`；
+3. 如果工具会修改状态或执行代码，把它加入审批策略；
+4. 为工具增加单元测试和至少一个 EVA 用例；
+5. 检查工具返回值是否有明确上限，避免一次写入过多上下文。
 
-**Can I run without AskNews?**  
-Yes. Remove the AskNews import and remove the tool from the `tools=[...]` list in `agent.py`.
+### 调整上下文策略
 
-**The Markdown panel does not appear.**  
-Install `rich` and make sure your virtual environment is active. If Rich is missing, the app prints plain text instead.
+修改阈值时同时观察：主模型 token、摘要模型 token、压缩次数、工具调用数、硬条件通过率和总耗时。单纯降低主模型 token 可能只是把成本转移到摘要模型，不能单独代表效果提升。
 
-**Where are errors printed?**  
-Each tool returns a short error message string on failure. A plain terminal message also shows that the task failed.
+### 调整模型
 
----
+模型变化会影响工具选择稳定性、审批触发次数和压缩摘要质量。更换 `DEEPSEEK_MODEL` 后，应使用相同用例和重复次数重新生成 baseline，不要直接与不同运行条件的旧报告比较。
 
-This document should provide enough detail to set up, run, understand, and customize the project without reading the source code first. Refer to the file paths above if you want to change behavior.
+## 13. 安全与已知限制
+
+- 文件工具限制在工作区，但获批的 Python/MATLAB 脚本仍可能产生外部副作用，审批前应确认目标文件。
+- 自动测试脚本清理是便利机制，不应替代独立的临时目录或系统级沙箱。
+- ChromaDB 是本地持久状态。EVA 会为 run 隔离工作区和数据库；异常退出后如果文件仍被进程占用，清理可能在 Windows 上失败，应先结束占用进程再重试。
+- 联网检索结果会变化，外部 API 也可能限流，因此相关测试不应作为唯一硬条件。
+- PDF 搜索依赖文本层，不支持自动 OCR。
+- 100 万 token 是当前设计假设，不代表所有 `DEEPSEEK_MODEL` 都支持相同窗口；换模型时必须同步检查上下文上限并调整阈值。

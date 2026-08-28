@@ -30,8 +30,8 @@ def _get_console() -> Optional[Console]:
     return Console(theme=theme)
 
 
-def render_markdown(md_text: str, title: str = "🦊 Kurama Research Report"):
-    """Render Markdown to the terminal with a Kurama-orange panel.
+def render_markdown(md_text: str, title: str = "Zephyrrr Research Report"):
+    """Render Markdown to the terminal with a Zephyrrr report panel.
 
     Falls back to plain print if Rich is not available.
     """

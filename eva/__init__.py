@@ -1,1 +1,1 @@
-"""Headless evaluation package for Kurama LocalAgent."""
+"""Headless evaluation package for Zephyrrr."""

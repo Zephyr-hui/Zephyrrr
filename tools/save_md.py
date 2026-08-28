@@ -53,7 +53,7 @@ def save_md_locally(content: str, filename: str = None) -> str:
 
         if not filename:
             timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            filename = f"Kurama_Research_{timestamp}.md"
+            filename = f"Zephyrrr_Research_{timestamp}.md"
 
         if not filename.endswith(".md"):
             filename += ".md"
