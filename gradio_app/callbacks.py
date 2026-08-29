@@ -24,6 +24,12 @@ from utils.approval_policy import (
     protected_action_name,
 )
 from utils.script_cleanup import cleanup_generated_test_scripts
+from utils.conversation_memory import (
+    ensure_conversation_memory_state,
+    flush_conversation_memory,
+    new_conversation_memory_state,
+    record_conversation_exchange,
+)
 
 
 RECURSION_LIMIT = 1000
@@ -129,6 +135,7 @@ def create_pending_approval(
     thread_id: str,
     interrupt: dict,
     approved_tools: list[str] | None = None,
+    conversation_user_message: str = "",
 ) -> dict:
     """Create approval state scoped to one user question/thread."""
 
@@ -143,6 +150,7 @@ def create_pending_approval(
         "approved_tools": list(
             approved_tools or []
         ),
+        "conversation_user_message": conversation_user_message,
     }
 
 
@@ -238,7 +246,12 @@ def send_message(
     agent_history: list[AnyMessage],
     pending: dict | None,
     activity_events: list[dict],
+    conversation_memory_state: dict | None,
 ):
+
+    conversation_memory_state = ensure_conversation_memory_state(
+        conversation_memory_state
+    )
 
     activity_events = [
         dict(event)
@@ -257,6 +270,7 @@ def send_message(
             format_approval(pending),
             gr.update(visible=True),
             gr.update(visible=True),
+            conversation_memory_state,
             gr.update(),
         )
 
@@ -271,6 +285,7 @@ def send_message(
             "",
             gr.update(visible=False),
             gr.update(visible=False),
+            conversation_memory_state,
             gr.update(),
         )
 
@@ -326,6 +341,7 @@ def send_message(
             "",
             gr.update(visible=False),
             gr.update(visible=False),
+            conversation_memory_state,
             "",
         )
 
@@ -338,6 +354,7 @@ def send_message(
         pending = create_pending_approval(
             thread_id,
             interrupt,
+            conversation_user_message=message,
         )
 
         current_action = (
@@ -357,6 +374,7 @@ def send_message(
                 latest_messages,
                 pending,
                 activity_events,
+                conversation_memory_state,
             )
             return (*decision_result, "")
 
@@ -369,6 +387,7 @@ def send_message(
             format_approval(pending),
             gr.update(visible=True),
             gr.update(visible=True),
+            conversation_memory_state,
             "",
         )
 
@@ -394,6 +413,11 @@ def send_message(
                 "content": final,
             }
         )
+        conversation_memory_state, _ = record_conversation_exchange(
+            conversation_memory_state,
+            message,
+            final,
+        )
 
     return (
         ui_history,
@@ -404,6 +428,7 @@ def send_message(
         "",
         gr.update(visible=False),
         gr.update(visible=False),
+        conversation_memory_state,
         "",
     )
 
@@ -456,7 +481,12 @@ def handle_decision(
     agent_history: list[AnyMessage],
     pending: dict | None,
     activity_events: list[dict],
+    conversation_memory_state: dict | None,
 ):
+
+    conversation_memory_state = ensure_conversation_memory_state(
+        conversation_memory_state
+    )
 
     activity_events = [
         dict(event)
@@ -474,6 +504,7 @@ def handle_decision(
             "",
             gr.update(visible=False),
             gr.update(visible=False),
+            conversation_memory_state,
         )
 
     pending = dict(pending)
@@ -500,6 +531,7 @@ def handle_decision(
             format_approval(pending),
             gr.update(visible=True),
             gr.update(visible=True),
+            conversation_memory_state,
         )
 
     # --------------------------------------------------------
@@ -537,6 +569,7 @@ def handle_decision(
                 thread_id,
                 interrupt,
                 pending.get("approved_tools", []),
+                pending.get("conversation_user_message", ""),
             )
 
             all_actions_decided = approve_cached_actions(
@@ -554,6 +587,7 @@ def handle_decision(
                     format_approval(new_pending),
                     gr.update(visible=True),
                     gr.update(visible=True),
+                    conversation_memory_state,
                 )
 
             # Every action in this new interrupt is covered by the
@@ -586,6 +620,7 @@ def handle_decision(
             "",
             gr.update(visible=False),
             gr.update(visible=False),
+            conversation_memory_state,
         )
 
     # ========================================================
@@ -614,6 +649,16 @@ def handle_decision(
                 "content": final,
             }
         )
+        user_message = pending.get(
+            "conversation_user_message",
+            "",
+        )
+        if user_message:
+            conversation_memory_state, _ = record_conversation_exchange(
+                conversation_memory_state,
+                user_message,
+                final,
+            )
 
     return (
         ui_history,
@@ -624,6 +669,7 @@ def handle_decision(
         "",
         gr.update(visible=False),
         gr.update(visible=False),
+        conversation_memory_state,
     )
 
 def approve_action(
@@ -631,6 +677,7 @@ def approve_action(
     agent_history,
     pending,
     activity_events,
+    conversation_memory_state,
 ):
 
     return handle_decision(
@@ -639,6 +686,7 @@ def approve_action(
         agent_history,
         pending,
         activity_events,
+        conversation_memory_state,
     )
 
 
@@ -647,6 +695,7 @@ def reject_action(
     agent_history,
     pending,
     activity_events,
+    conversation_memory_state,
 ):
 
     return handle_decision(
@@ -655,20 +704,55 @@ def reject_action(
         agent_history,
         pending,
         activity_events,
+        conversation_memory_state,
     )
 
-def clear_all():
+def clear_all(conversation_memory_state: dict | None):
+    flushed_state, saved = flush_conversation_memory(
+        conversation_memory_state,
+        reason="session_end",
+    )
+    memory_notice = "_No tool activity yet._"
+    if flushed_state.get("pending_messages") and not saved:
+        memory_notice = (
+            "_Conversation cleared, but its memory tail could not be saved: "
+            f"{flushed_state.get('last_error', 'unknown error')}._"
+        )
+
+    next_memory_state = (
+        flushed_state
+        if flushed_state.get("pending_messages") and not saved
+        else new_conversation_memory_state()
+    )
+
     return (
         [],
         [],
         None,
         [],
-        "_No tool activity yet._",
+        memory_notice,
         "",
         gr.update(visible=False),
         gr.update(visible=False),
+        next_memory_state,
         "",
     )
+
+
+def save_conversation_memory_on_session_close(
+    conversation_memory_state: dict | None,
+) -> None:
+    """Flush the unsaved tail when Gradio disposes a browser session."""
+
+    flushed_state, saved = flush_conversation_memory(
+        conversation_memory_state,
+        reason="session_end",
+    )
+    if flushed_state.get("pending_messages") and not saved:
+        print(
+            "Conversation memory tail could not be saved on session close: "
+            f"{flushed_state.get('last_error', 'unknown error')}"
+        )
 
 def render_activity(
     events: list[dict]
