@@ -45,6 +45,11 @@ from pyfiglet import Figlet
 from langgraph.checkpoint.memory import InMemorySaver
 from utils.memory_middleware import TokenSafeSummarizationMiddleware
 from utils.token_counter import DeepSeekTokenCounter
+from utils.conversation_memory import (
+    flush_conversation_memory,
+    new_conversation_memory_state,
+    record_conversation_exchange,
+)
 
 load_dotenv()
 
@@ -352,6 +357,22 @@ def main():
     # ============================================================
 
     conversation_history: list[AnyMessage] = []
+    conversation_memory_state = new_conversation_memory_state()
+
+    def flush_cli_memory_tail() -> None:
+        nonlocal conversation_memory_state
+
+        conversation_memory_state, saved = flush_conversation_memory(
+            conversation_memory_state,
+            reason="session_end",
+        )
+        if saved:
+            print("Conversation memory tail saved to ChromaDB.")
+        elif conversation_memory_state.get("pending_messages"):
+            print(
+                "Conversation memory tail could not be saved: "
+                f"{conversation_memory_state.get('last_error')}"
+            )
 
     print(
         "\nZephyrrr is ready."
@@ -364,12 +385,19 @@ def main():
         # Get the next user instruction
         # --------------------------------------------------------
 
-        x = input("You > ").strip()
+        try:
+            x = input("You > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            flush_cli_memory_tail()
+            print("Conversation ended.")
+            break
 
         if not x:
             continue
 
         if x.lower() in {"exit", "quit"}:
+            flush_cli_memory_tail()
             print("Conversation ended.")
             break
 
@@ -430,6 +458,19 @@ def main():
                 final = conversation_history[-1].content
 
                 render_answer(final)
+
+                conversation_memory_state, saved = (
+                    record_conversation_exchange(
+                        conversation_memory_state,
+                        x,
+                        final if isinstance(final, str) else str(final),
+                    )
+                )
+                if saved:
+                    print(
+                        "Conversation memory checkpoint saved "
+                        "to ChromaDB."
+                    )
 
                 from gradio_app.callbacks import (
                     cleanup_generated_test_scripts,
@@ -559,6 +600,8 @@ def main():
                     thread_id,
                     activity_events,
                 )
+
+                flush_cli_memory_tail()
 
                 raise
 

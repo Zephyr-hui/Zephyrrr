@@ -16,6 +16,7 @@ from gradio_app.callbacks import (
     clear_all,
     display_user_message,
     reject_action,
+    save_conversation_memory_on_session_close,
     send_message,
 )
 
@@ -48,6 +49,13 @@ Local developer and research agent
 
     staged_message_state = gr.State(
         value=""
+    )
+
+    # One conversation_id is retained for the lifetime of this chat window.
+    # Each user turn still receives its own execution thread_id in callbacks.
+    conversation_memory_state = gr.State(
+        value=None,
+        delete_callback=save_conversation_memory_on_session_close,
     )
 
     chatbot = gr.Chatbot(
@@ -134,6 +142,7 @@ Local developer and research agent
             agent_state,
             pending_state,
             activity_state,
+            conversation_memory_state,
         ],
 
         outputs=[
@@ -145,6 +154,7 @@ Local developer and research agent
             approval_panel,
             approve_button,
             reject_button,
+            conversation_memory_state,
             message_box,
         ],
     )
@@ -175,6 +185,7 @@ Local developer and research agent
             agent_state,
             pending_state,
             activity_state,
+            conversation_memory_state,
         ],
 
         outputs=[
@@ -186,6 +197,7 @@ Local developer and research agent
             approval_panel,
             approve_button,
             reject_button,
+            conversation_memory_state,
             message_box,
         ],
     )
@@ -202,6 +214,7 @@ Local developer and research agent
             agent_state,
             pending_state,
             activity_state,
+            conversation_memory_state,
         ],
 
         outputs=[
@@ -213,6 +226,7 @@ Local developer and research agent
             approval_panel,
             approve_button,
             reject_button,
+            conversation_memory_state,
         ],
     )
 
@@ -228,6 +242,7 @@ Local developer and research agent
             agent_state,
             pending_state,
             activity_state,
+            conversation_memory_state,
         ],
 
         outputs=[
@@ -239,6 +254,7 @@ Local developer and research agent
             approval_panel,
             approve_button,
             reject_button,
+            conversation_memory_state,
         ],
     )
 
@@ -249,6 +265,10 @@ Local developer and research agent
     clear_button.click(
         fn=clear_all,
 
+        inputs=[
+            conversation_memory_state,
+        ],
+
         outputs=[
             chatbot,
             agent_state,
@@ -258,6 +278,7 @@ Local developer and research agent
             approval_panel,
             approve_button,
             reject_button,
+            conversation_memory_state,
             message_box,
         ],
     )

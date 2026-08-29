@@ -4,7 +4,7 @@
 
 ## 1. 项目定位
 
-Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负责规划和选择工具，工具负责访问文件、执行代码、检索资料和保存记忆；LangGraph checkpoint 维护同一 `thread_id` 下的会话状态。
+Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负责规划和选择工具，工具负责访问文件、执行代码、检索资料和保存记忆；LangGraph checkpoint 维护同一 `thread_id` 下的单轮执行状态。
 
 项目提供两个入口：
 
@@ -17,7 +17,7 @@ Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负�
 
 - **模型**：`langchain-deepseek` 的 `ChatDeepSeek`
 - **Agent 编排**：LangChain / LangGraph
-- **会话状态**：LangGraph checkpointer 与 `thread_id`
+- **执行与会话状态**：LangGraph checkpointer、`thread_id` 与 `conversation_id`
 - **Web UI**：Gradio
 - **本地向量记忆**：ChromaDB + SentenceTransformer
 - **精确 token 计数**：Transformers tokenizer
@@ -48,7 +48,7 @@ Agent 规划并调用工具
 自动清理本轮测试脚本并结束本轮状态
 ```
 
-CLI 和 Gradio 都为会话维护 `thread_id`。它用于 checkpoint 连续性，但审批缓存仍以“当前用户问题”为边界，不会因为复用 thread 而永久放行。
+CLI 和 Gradio 使用两个不同作用域的标识：`conversation_id` 在整个聊天窗口内保持不变，用于累计长期记忆；`thread_id` 按用户问题重新创建，只在同一轮的 checkpoint、递归继续和审批恢复期间复用。审批缓存因此仍以当前用户问题为边界。
 
 ## 4. Agent 与工具注册
 
@@ -157,7 +157,7 @@ read_pdf(
 
 ### 4.5 本地向量记忆
 
-`retriever.py` 提供向 ChromaDB 添加文本和查询相似文本的工具。数据库默认位于 `chromadb_store/`。嵌入模型在首次使用时可能下载到 Hugging Face 缓存；Windows 不支持缓存符号链接时，项目会关闭相应警告，文件仍可正常使用，只是可能占用更多磁盘空间。
+`retriever.py` 提供向 ChromaDB 添加文本和查询相似文本的工具。数据库默认位于 `chromadb_store/`。除模型自主调用的 `add_to_db` 外，`utils/conversation_memory.py` 还会保存带 `conversation_id`、检查点序号、消息数和 token 数 metadata 的会话摘要。检查点使用稳定 ID 和 upsert，失败重试不会重复插入相同检查点。嵌入模型在首次使用时可能下载到 Hugging Face 缓存；Windows 不支持缓存符号链接时，项目会关闭相应警告，文件仍可正常使用，只是可能占用更多磁盘空间。
 
 ## 5. 审批策略
 
@@ -246,6 +246,18 @@ SUMMARY_INPUT_TOKEN_LIMIT = 750_000
 历史达到约 80 万 token 时触发压缩，并保留约 10 万 token 的近期内容。摘要输入还会进行头部、中部和尾部采样，防止只保留开头而丢失后段关键标记。中间件在工具循环期间也检查规模，因此压缩不限于用户回合之间。
 
 `utils/token_counter.py` 使用与模型匹配的 tokenizer 计算消息、工具调用与结构化字段，而不是用字符数进行粗略估算。运行指标区分主模型 token、摘要模型 token 和压缩次数，便于 EVA 对比。
+
+### 6.5 ChromaDB 会话记忆检查点
+
+持久化会话记忆与 80 万 token 的上下文防溢出压缩相互独立：
+
+```python
+CONVERSATION_MEMORY_TOKEN_THRESHOLD = 50_000
+```
+
+该计数只包含完成后的用户消息和最终 AI 回答，不包含 System Prompt、stream chunk、原始 ToolMessage、Tool Activity 或审批状态。达到阈值后，系统总结自上次成功检查点以来的全部消息并写入 ChromaDB；只有摘要和数据库写入都成功后才推进消息水位。
+
+会话结束时，即使尾部不足 50,000 tokens，也会再生成一次尾部摘要。CLI 在 `exit`、`quit`、EOF 或输入中断时执行；Gradio 在点击 Clear 或浏览器会话状态被释放时执行。Clear 后会为新聊天窗口创建新的 `conversation_id`，但下一轮的 `thread_id` 策略保持不变。
 
 ## 7. CLI 与 Gradio
 

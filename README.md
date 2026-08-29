@@ -149,6 +149,8 @@ read_pdf(path="paper.pdf", start_page=25, end_page=29)
 
 轮内也会检查上下文规模，以降低长工具链在单轮中超限的风险。阈值与实现位于 `agent.py`、`utils/memory_middleware.py` 和 `utils/token_counter.py`。
 
+长期记忆使用独立的 `conversation_id`：同一个聊天窗口内保持不变，而执行与审批使用的 `thread_id` 仍按用户问题重新创建。系统只累计已完成的用户消息和最终 AI 回答；未保存内容达到 50,000 tokens 时生成摘要并写入 ChromaDB。点击 Gradio 的 Clear、关闭浏览器会话，或在 CLI 中退出时，不足阈值的尾部消息也会被总结保存。stream chunk、原始工具输出和审批日志不会进入这类长期记忆。
+
 ## EVA 测评
 
 运行全部默认用例：

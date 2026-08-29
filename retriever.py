@@ -20,23 +20,67 @@ def embed_text(text: str) -> list[float]:
     return embedding.tolist()
 
 
+def _store_text(
+    text: str,
+    metadata: dict | None = None,
+    *,
+    document_id: str | None = None,
+    upsert: bool = False,
+) -> str:
+    """Store one embedded document and return its stable identifier."""
+
+    doc_id = document_id or str(uuid.uuid4())
+    payload = {
+        "ids": [doc_id],
+        "embeddings": [embed_text(text)],
+        "documents": [text],
+        "metadatas": [metadata or {"source": "manual_entry"}],
+    }
+
+    if upsert:
+        chroma_store.collection.upsert(**payload)
+    else:
+        chroma_store.collection.add(**payload)
+
+    return doc_id
+
+
+def store_conversation_summary(
+    text: str,
+    *,
+    conversation_id: str,
+    checkpoint_index: int,
+    reason: str,
+    message_count: int,
+    token_count: int,
+) -> str:
+    """Persist one idempotent conversation-memory checkpoint."""
+
+    document_id = (
+        f"conversation-{conversation_id}-checkpoint-{checkpoint_index}"
+    )
+    return _store_text(
+        text,
+        metadata={
+            "source": "conversation_summary",
+            "conversation_id": conversation_id,
+            "checkpoint_index": checkpoint_index,
+            "reason": reason,
+            "message_count": message_count,
+            "token_count": token_count,
+        },
+        document_id=document_id,
+        upsert=True,
+    )
+
+
 @tool
 def add_to_db(text: str, metadata: dict | None = None):
     """Store verified text in the local vector database for later retrieval."""
     print("Running add_to_db…")
 
     try:
-        doc_id = str(uuid.uuid4())
-        embedding = embed_text(text)
-
-        chroma_store.collection.add(
-            ids=[doc_id],
-            embeddings=[embedding],
-            documents=[text],
-            metadatas=[
-                metadata if metadata else {"source": "manual_entry"}
-            ]
-        )
+        doc_id = _store_text(text, metadata)
 
         print("✓ add_to_db completed")
         return doc_id
