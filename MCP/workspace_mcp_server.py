@@ -235,3 +235,6 @@ def mcp_read_file(
         "Content:\n"
         + "".join(returned_parts)
     )
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

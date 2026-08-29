@@ -9,10 +9,10 @@ def test_same_turn_new_test_script_delete_is_automatic():
         "name": "delete_file",
         "arguments": {"path": "check\\temporary_test.py"},
     }
-    pending = {"thread_id": "turn-1"}
+    pending = {"turn_id": "turn-1"}
     events = [
         {
-            "thread_id": "turn-1",
+            "turn_id": "turn-1",
             "tool": "write_file",
             "status": "completed",
             "generated_test_script": True,
@@ -28,10 +28,10 @@ def test_delete_requires_approval_outside_the_creation_turn():
         "name": "delete_file",
         "arguments": {"path": "check/temporary_test.py"},
     }
-    pending = {"thread_id": "turn-2"}
+    pending = {"turn_id": "turn-2"}
     events = [
         {
-            "thread_id": "turn-1",
+            "turn_id": "turn-1",
             "tool": "write_file",
             "status": "completed",
             "generated_test_script": True,
@@ -43,10 +43,10 @@ def test_delete_requires_approval_outside_the_creation_turn():
 
 
 def test_unmarked_or_non_script_file_delete_requires_approval():
-    pending = {"thread_id": "turn-1"}
+    pending = {"turn_id": "turn-1"}
     events = [
         {
-            "thread_id": "turn-1",
+            "turn_id": "turn-1",
             "tool": "write_file",
             "status": "completed",
             "generated_test_script": False,
@@ -80,7 +80,7 @@ def test_delete_file_is_never_released_by_the_tool_approval_cache():
 
     assert not can_auto_approve_action(
         action,
-        {"thread_id": "turn-1"},
+        {"turn_id": "turn-1"},
         [],
         {"delete_file"},
     )

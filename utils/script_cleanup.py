@@ -7,7 +7,7 @@ from utils.approval_policy import normalize_workspace_path
 
 
 def cleanup_generated_test_scripts(
-    thread_id: str,
+    turn_id: str,
     activity_events: list[dict],
 ) -> None:
     """Remove temporary scripts left behind after an Agent turn."""
@@ -15,7 +15,7 @@ def cleanup_generated_test_scripts(
     deleted_paths = {
         normalize_workspace_path(event.get("path"))
         for event in activity_events
-        if event.get("thread_id") == thread_id
+        if event.get("turn_id") == turn_id
         and event.get("tool") == "delete_file"
         and event.get("status") == "completed"
     }
@@ -23,7 +23,7 @@ def cleanup_generated_test_scripts(
     candidate_paths: dict[str, str] = {}
     for event in activity_events:
         if (
-            event.get("thread_id") == thread_id
+            event.get("turn_id") == turn_id
             and event.get("tool") == "write_file"
             and event.get("status") == "completed"
             and event.get("generated_test_script") is True
@@ -47,7 +47,15 @@ def cleanup_generated_test_scripts(
         activity_events.append(
             {
                 "id": f"cleanup-{uuid.uuid4()}",
-                "thread_id": thread_id,
+                "thread_id": next(
+                    (
+                        event.get("thread_id")
+                        for event in activity_events
+                        if event.get("turn_id") == turn_id
+                    ),
+                    None,
+                ),
+                "turn_id": turn_id,
                 "tool": "delete_file",
                 "status": (
                     "failed"

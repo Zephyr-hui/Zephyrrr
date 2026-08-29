@@ -39,6 +39,29 @@ RECURSION_LIMIT = 1000
 # Helpers
 # ============================================================
 
+def new_conversation_thread_state(
+    conversation_thread_id: str | None = None,
+) -> dict[str, str]:
+    """Create the LangGraph thread state for one complete chat window."""
+
+    return {
+        "conversation_thread_id": (
+            conversation_thread_id or str(uuid.uuid4())
+        )
+    }
+
+
+def ensure_conversation_thread_state(
+    state: dict | None,
+) -> dict[str, str]:
+    """Return a valid, defensive conversation-thread state."""
+
+    if not state or not state.get("conversation_thread_id"):
+        return new_conversation_thread_state()
+    return {
+        "conversation_thread_id": str(state["conversation_thread_id"])
+    }
+
 def _get_agent_graph():
     """Resolve the shared Agent lazily to avoid an import cycle."""
 
@@ -136,11 +159,14 @@ def create_pending_approval(
     interrupt: dict,
     approved_tools: list[str] | None = None,
     conversation_user_message: str = "",
+    *,
+    turn_id: str | None = None,
 ) -> dict:
     """Create approval state scoped to one user question/thread."""
 
     return {
         "thread_id": thread_id,
+        "turn_id": turn_id or thread_id,
         "actions": interrupt.get(
             "action_requests",
             [],
@@ -247,10 +273,14 @@ def send_message(
     pending: dict | None,
     activity_events: list[dict],
     conversation_memory_state: dict | None,
+    conversation_thread_state: dict | None,
 ):
 
     conversation_memory_state = ensure_conversation_memory_state(
         conversation_memory_state
+    )
+    conversation_thread_state = ensure_conversation_thread_state(
+        conversation_thread_state
     )
 
     activity_events = [
@@ -271,6 +301,7 @@ def send_message(
             gr.update(visible=True),
             gr.update(visible=True),
             conversation_memory_state,
+            conversation_thread_state,
             gr.update(),
         )
 
@@ -286,26 +317,17 @@ def send_message(
             gr.update(visible=False),
             gr.update(visible=False),
             conversation_memory_state,
+            conversation_thread_state,
             gr.update(),
         )
 
-    current_messages: list[AnyMessage] = (
-        list(agent_history)
-        + [
-            HumanMessage(
-                content=message
-            )
-        ]
-    )
-
-    # Each normal user turn starts a new LangGraph
-    # execution thread.
-    #
-    # If that execution is interrupted, this ID
-    # is stored and reused during approval.
-    thread_id = str(
-        uuid.uuid4()
-    )
+    # The checkpoint thread belongs to the complete chat window. Since it
+    # already contains prior messages, append only this turn's new input.
+    current_messages: list[AnyMessage] = [
+        HumanMessage(content=message)
+    ]
+    thread_id = conversation_thread_state["conversation_thread_id"]
+    turn_id = str(uuid.uuid4())
 
     agent_input: InputAgentState = {
         "messages": current_messages
@@ -318,6 +340,7 @@ def send_message(
                 agent_input,
                 thread_id,
                 activity_events,
+                turn_id=turn_id,
             )
         )
 
@@ -342,6 +365,7 @@ def send_message(
             gr.update(visible=False),
             gr.update(visible=False),
             conversation_memory_state,
+            conversation_thread_state,
             "",
         )
 
@@ -355,6 +379,7 @@ def send_message(
             thread_id,
             interrupt,
             conversation_user_message=message,
+            turn_id=turn_id,
         )
 
         current_action = (
@@ -375,6 +400,7 @@ def send_message(
                 pending,
                 activity_events,
                 conversation_memory_state,
+                conversation_thread_state,
             )
             return (*decision_result, "")
 
@@ -388,6 +414,7 @@ def send_message(
             gr.update(visible=True),
             gr.update(visible=True),
             conversation_memory_state,
+            conversation_thread_state,
             "",
         )
 
@@ -396,7 +423,7 @@ def send_message(
     # ========================================================
 
     cleanup_generated_test_scripts(
-        thread_id,
+        turn_id,
         activity_events,
     )
 
@@ -429,6 +456,7 @@ def send_message(
         gr.update(visible=False),
         gr.update(visible=False),
         conversation_memory_state,
+        conversation_thread_state,
         "",
     )
 
@@ -482,10 +510,14 @@ def handle_decision(
     pending: dict | None,
     activity_events: list[dict],
     conversation_memory_state: dict | None,
+    conversation_thread_state: dict | None,
 ):
 
     conversation_memory_state = ensure_conversation_memory_state(
         conversation_memory_state
+    )
+    conversation_thread_state = ensure_conversation_thread_state(
+        conversation_thread_state
     )
 
     activity_events = [
@@ -505,6 +537,7 @@ def handle_decision(
             gr.update(visible=False),
             gr.update(visible=False),
             conversation_memory_state,
+            conversation_thread_state,
         )
 
     pending = dict(pending)
@@ -532,6 +565,7 @@ def handle_decision(
             gr.update(visible=True),
             gr.update(visible=True),
             conversation_memory_state,
+            conversation_thread_state,
         )
 
     # --------------------------------------------------------
@@ -540,6 +574,7 @@ def handle_decision(
     # --------------------------------------------------------
 
     thread_id = pending["thread_id"]
+    turn_id = pending["turn_id"]
 
     try:
 
@@ -551,7 +586,8 @@ def handle_decision(
             )
 
             mark_approved_as_running(
-                activity_events
+                activity_events,
+                turn_id,
             )
 
             latest_messages, interrupt, activity_events = (
@@ -559,6 +595,7 @@ def handle_decision(
                     resume_command,
                     thread_id,
                     activity_events,
+                    turn_id=turn_id,
                 )
             )
 
@@ -570,6 +607,7 @@ def handle_decision(
                 interrupt,
                 pending.get("approved_tools", []),
                 pending.get("conversation_user_message", ""),
+                turn_id=turn_id,
             )
 
             all_actions_decided = approve_cached_actions(
@@ -588,6 +626,7 @@ def handle_decision(
                     gr.update(visible=True),
                     gr.update(visible=True),
                     conversation_memory_state,
+                    conversation_thread_state,
                 )
 
             # Every action in this new interrupt is covered by the
@@ -621,6 +660,7 @@ def handle_decision(
             gr.update(visible=False),
             gr.update(visible=False),
             conversation_memory_state,
+            conversation_thread_state,
         )
 
     # ========================================================
@@ -632,7 +672,7 @@ def handle_decision(
     )
 
     cleanup_generated_test_scripts(
-        thread_id,
+        turn_id,
         activity_events,
     )
 
@@ -670,6 +710,7 @@ def handle_decision(
         gr.update(visible=False),
         gr.update(visible=False),
         conversation_memory_state,
+        conversation_thread_state,
     )
 
 def approve_action(
@@ -678,6 +719,7 @@ def approve_action(
     pending,
     activity_events,
     conversation_memory_state,
+    conversation_thread_state,
 ):
 
     return handle_decision(
@@ -687,6 +729,7 @@ def approve_action(
         pending,
         activity_events,
         conversation_memory_state,
+        conversation_thread_state,
     )
 
 
@@ -696,6 +739,7 @@ def reject_action(
     pending,
     activity_events,
     conversation_memory_state,
+    conversation_thread_state,
 ):
 
     return handle_decision(
@@ -705,9 +749,13 @@ def reject_action(
         pending,
         activity_events,
         conversation_memory_state,
+        conversation_thread_state,
     )
 
-def clear_all(conversation_memory_state: dict | None):
+def clear_all(
+    conversation_memory_state: dict | None,
+    conversation_thread_state: dict | None,
+):
     flushed_state, saved = flush_conversation_memory(
         conversation_memory_state,
         reason="session_end",
@@ -735,6 +783,7 @@ def clear_all(conversation_memory_state: dict | None):
         gr.update(visible=False),
         gr.update(visible=False),
         next_memory_state,
+        new_conversation_thread_state(),
         "",
     )
 
@@ -843,6 +892,7 @@ def register_tool_calls(
     message,
     events: list[dict],
     thread_id: str,
+    turn_id: str,
 ):
     if isinstance(message, dict):
         tool_calls = message.get("tool_calls")
@@ -905,6 +955,7 @@ def register_tool_calls(
             {
                 "id": call_id,
                 "thread_id": thread_id,
+                "turn_id": turn_id,
                 "tool": name,
                 "status": "requested",
                 "detail": detail,
@@ -989,6 +1040,7 @@ def process_activity_message(
     message,
     events: list[dict],
     thread_id: str,
+    turn_id: str,
 ):
     """Update the activity log from one streamed message."""
 
@@ -996,6 +1048,7 @@ def process_activity_message(
         message,
         events,
         thread_id,
+        turn_id,
     )
     register_tool_result(
         message,
@@ -1021,10 +1074,12 @@ def mark_activity_decision(
         action.get("name")
         or action.get("action")
     )
+    turn_id = pending.get("turn_id")
 
     for event in events:
         if (
-            event.get("tool") == name
+            event.get("turn_id") == turn_id
+            and event.get("tool") == name
             and event.get("status") == "waiting"
         ):
             event["status"] = (
@@ -1037,19 +1092,27 @@ def mark_activity_decision(
 
 def mark_approved_as_running(
     events: list[dict],
+    turn_id: str | None = None,
 ):
     """Mark approved calls as running immediately before resume."""
 
     for event in events:
-        if event.get("status") == "approved":
+        if (
+            event.get("status") == "approved"
+            and (turn_id is None or event.get("turn_id") == turn_id)
+        ):
             event["status"] = "running"
 
 def run_agent(
     agent_input: InputAgentState | Command,
     thread_id: str,
     activity_events: list[dict],
+    *,
+    turn_id: str | None = None,
     tags: list[str] | None = None,
 ) -> tuple[list[AnyMessage], dict | None, list[dict]]:
+
+    turn_id = turn_id or thread_id
 
     config = make_config(
         thread_id,
@@ -1099,6 +1162,7 @@ def run_agent(
                     message,
                     activity_events,
                     thread_id,
+                    turn_id,
                 )
 
         # --------------------------------------------
@@ -1121,6 +1185,7 @@ def run_agent(
                     interrupt_value,
                     activity_events,
                     thread_id,
+                    turn_id,
                 )
 
     messages = get_checkpoint_messages(
@@ -1137,6 +1202,7 @@ def mark_waiting_for_approval(
     interrupt: dict,
     events: list[dict],
     thread_id: str,
+    turn_id: str,
 ):
 
     actions = interrupt.get(
@@ -1157,7 +1223,8 @@ def mark_waiting_for_approval(
         for event in reversed(events):
 
             if (
-                event["tool"] == name
+                event.get("turn_id") == turn_id
+                and event["tool"] == name
                 and event["status"]
                 == "requested"
             ):
@@ -1190,6 +1257,7 @@ def mark_waiting_for_approval(
                         or f"approval-{uuid.uuid4()}"
                     ),
                     "thread_id": thread_id,
+                    "turn_id": turn_id,
                     "tool": name or "unknown",
                     "status": "waiting",
                     "detail": detail,

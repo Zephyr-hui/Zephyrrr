@@ -51,11 +51,15 @@ Local developer and research agent
         value=""
     )
 
-    # One conversation_id is retained for the lifetime of this chat window.
-    # Each user turn still receives its own execution thread_id in callbacks.
+    # ChromaDB conversation_id is retained for the whole chat window.
     conversation_memory_state = gr.State(
         value=None,
         delete_callback=save_conversation_memory_on_session_close,
+    )
+
+    # This LangGraph checkpoint thread remains stable for the whole chat.
+    conversation_thread_state = gr.State(
+        value=None,
     )
 
     chatbot = gr.Chatbot(
@@ -143,6 +147,7 @@ Local developer and research agent
             pending_state,
             activity_state,
             conversation_memory_state,
+            conversation_thread_state,
         ],
 
         outputs=[
@@ -155,6 +160,7 @@ Local developer and research agent
             approve_button,
             reject_button,
             conversation_memory_state,
+            conversation_thread_state,
             message_box,
         ],
     )
@@ -186,6 +192,7 @@ Local developer and research agent
             pending_state,
             activity_state,
             conversation_memory_state,
+            conversation_thread_state,
         ],
 
         outputs=[
@@ -198,6 +205,7 @@ Local developer and research agent
             approve_button,
             reject_button,
             conversation_memory_state,
+            conversation_thread_state,
             message_box,
         ],
     )
@@ -215,6 +223,7 @@ Local developer and research agent
             pending_state,
             activity_state,
             conversation_memory_state,
+            conversation_thread_state,
         ],
 
         outputs=[
@@ -227,6 +236,7 @@ Local developer and research agent
             approve_button,
             reject_button,
             conversation_memory_state,
+            conversation_thread_state,
         ],
     )
 
@@ -243,6 +253,7 @@ Local developer and research agent
             pending_state,
             activity_state,
             conversation_memory_state,
+            conversation_thread_state,
         ],
 
         outputs=[
@@ -255,6 +266,7 @@ Local developer and research agent
             approve_button,
             reject_button,
             conversation_memory_state,
+            conversation_thread_state,
         ],
     )
 
@@ -267,6 +279,7 @@ Local developer and research agent
 
         inputs=[
             conversation_memory_state,
+            conversation_thread_state,
         ],
 
         outputs=[
@@ -279,6 +292,7 @@ Local developer and research agent
             approve_button,
             reject_button,
             conversation_memory_state,
+            conversation_thread_state,
             message_box,
         ],
     )

@@ -4,7 +4,7 @@
 
 ## 1. 项目定位
 
-Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负责规划和选择工具，工具负责访问文件、执行代码、检索资料和保存记忆；LangGraph checkpoint 维护同一 `thread_id` 下的单轮执行状态。
+Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负责规划和选择工具，工具负责访问文件、执行代码、检索资料和保存记忆；LangGraph checkpoint 在固定的 `conversation_thread_id` 下维护整场对话的短期状态。
 
 项目提供两个入口：
 
@@ -17,7 +17,7 @@ Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负�
 
 - **模型**：`langchain-deepseek` 的 `ChatDeepSeek`
 - **Agent 编排**：LangChain / LangGraph
-- **执行与会话状态**：LangGraph checkpointer、`thread_id` 与 `conversation_id`
+- **执行与会话状态**：LangGraph checkpointer、`conversation_thread_id`、`turn_id` 与 `conversation_id`
 - **Web UI**：Gradio
 - **本地向量记忆**：ChromaDB + SentenceTransformer
 - **精确 token 计数**：Transformers tokenizer
@@ -31,7 +31,7 @@ Zephyrrr 是一个可操作本地工作区的开发与研究 Agent。模型负�
 一次用户问题大致经过以下过程：
 
 ```text
-创建本轮 thread / approval state
+复用 conversation thread，创建本轮 turn_id / approval state
         ↓
 加入用户消息
         ↓
@@ -48,7 +48,9 @@ Agent 规划并调用工具
 自动清理本轮测试脚本并结束本轮状态
 ```
 
-CLI 和 Gradio 使用两个不同作用域的标识：`conversation_id` 在整个聊天窗口内保持不变，用于累计长期记忆；`thread_id` 按用户问题重新创建，只在同一轮的 checkpoint、递归继续和审批恢复期间复用。审批缓存因此仍以当前用户问题为边界。
+CLI 和 Gradio 使用三个不同作用域的标识：`conversation_id` 在整个聊天窗口内保持不变，用于累计 ChromaDB 长期记忆；`conversation_thread_id` 也在整个窗口内保持不变，并作为 LangGraph 配置中的 `thread_id` 累积 checkpoint；`turn_id` 为每条用户消息重新创建，用于审批缓存、活动记录和临时脚本清理。同一轮发生审批中断或 recursion 继续时，`conversation_thread_id` 与 `turn_id` 都保持不变。
+
+由于固定 thread 的 checkpoint 已经保存早期消息，后续轮次只提交新的 `HumanMessage`，不能再把完整 `conversation_history` 作为输入，否则同一历史会被重复追加。
 
 ## 4. Agent 与工具注册
 
@@ -257,7 +259,7 @@ CONVERSATION_MEMORY_TOKEN_THRESHOLD = 50_000
 
 该计数只包含完成后的用户消息和最终 AI 回答，不包含 System Prompt、stream chunk、原始 ToolMessage、Tool Activity 或审批状态。达到阈值后，系统总结自上次成功检查点以来的全部消息并写入 ChromaDB；只有摘要和数据库写入都成功后才推进消息水位。
 
-会话结束时，即使尾部不足 50,000 tokens，也会再生成一次尾部摘要。CLI 在 `exit`、`quit`、EOF 或输入中断时执行；Gradio 在点击 Clear 或浏览器会话状态被释放时执行。Clear 后会为新聊天窗口创建新的 `conversation_id`，但下一轮的 `thread_id` 策略保持不变。
+会话结束时，即使尾部不足 50,000 tokens，也会再生成一次尾部摘要。CLI 在 `exit`、`quit`、EOF 或输入中断时执行；Gradio 在点击 Clear 或浏览器会话状态被释放时执行。Clear 后会同时创建新的 `conversation_id` 和 `conversation_thread_id`；同一新窗口里的后续消息继续复用该 checkpoint thread，同时逐轮更新 `turn_id`。
 
 ## 7. CLI 与 Gradio
 
