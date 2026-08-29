@@ -12,7 +12,8 @@ def test_end_of_turn_cleanup_removes_leftover_test_script(
     script.write_text("print('ok')", encoding="utf-8")
     events = [
         {
-            "thread_id": "turn-1",
+            "thread_id": "conversation-thread",
+            "turn_id": "turn-1",
             "tool": "write_file",
             "status": "completed",
             "generated_test_script": True,
@@ -27,7 +28,7 @@ def test_end_of_turn_cleanup_removes_leftover_test_script(
     assert events[-1]["status"] == "completed"
 
 
-def test_end_of_turn_cleanup_does_not_cross_thread_boundary(
+def test_end_of_turn_cleanup_does_not_cross_turn_boundary(
     tmp_path,
     monkeypatch,
 ):
@@ -37,7 +38,8 @@ def test_end_of_turn_cleanup_does_not_cross_thread_boundary(
     script.write_text("print('keep')", encoding="utf-8")
     events = [
         {
-            "thread_id": "turn-1",
+            "thread_id": "conversation-thread",
+            "turn_id": "turn-1",
             "tool": "write_file",
             "status": "completed",
             "generated_test_script": True,

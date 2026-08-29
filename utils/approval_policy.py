@@ -63,10 +63,10 @@ def is_same_turn_generated_test_delete(
     ):
         return False
 
-    thread_id = pending.get("thread_id")
+    turn_id = pending.get("turn_id")
 
     return any(
-        event.get("thread_id") == thread_id
+        event.get("turn_id") == turn_id
         and event.get("tool") == "write_file"
         and event.get("status") == "completed"
         and event.get("generated_test_script") is True

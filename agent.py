@@ -255,9 +255,12 @@ def run_agent_with_approvals(
     approved_tools: list[str],
     decision_provider: ApprovalDecisionProvider,
     *,
+    turn_id: str | None = None,
     tags: list[str] | None = None,
 ) -> tuple[list[AnyMessage], list[dict], list[str]]:
     """Run one headless graph segment and resolve approval interrupts."""
+
+    turn_id = turn_id or thread_id
 
     from gradio_app.callbacks import (
         approve_cached_actions,
@@ -271,6 +274,7 @@ def run_agent_with_approvals(
         agent_input,
         thread_id,
         activity_events,
+        turn_id=turn_id,
         tags=tags or ["agent", "local"],
     )
 
@@ -279,6 +283,7 @@ def run_agent_with_approvals(
             thread_id,
             interrupt,
             approved_tools,
+            turn_id=turn_id,
         )
 
         while not approve_cached_actions(
@@ -296,7 +301,7 @@ def run_agent_with_approvals(
         approved_tools = list(
             pending.get("approved_tools", [])
         )
-        mark_approved_as_running(activity_events)
+        mark_approved_as_running(activity_events, turn_id)
         latest_messages, interrupt, activity_events = run_agent(
             Command(
                 resume={
@@ -305,6 +310,7 @@ def run_agent_with_approvals(
             ),
             thread_id,
             activity_events,
+            turn_id=turn_id,
             tags=tags or ["agent", "local"],
         )
 
@@ -316,6 +322,7 @@ def run_cli_agent_with_approvals(
     thread_id: str,
     activity_events: list[dict],
     approved_tools: list[str],
+    turn_id: str,
 ) -> tuple[list[AnyMessage], list[dict], list[str]]:
     """Run one CLI graph segment using interactive approval decisions."""
 
@@ -344,6 +351,7 @@ def run_cli_agent_with_approvals(
         activity_events,
         approved_tools,
         prompt_for_decision,
+        turn_id=turn_id,
         tags=["cli", "local"],
     )
 
@@ -358,6 +366,7 @@ def main():
 
     conversation_history: list[AnyMessage] = []
     conversation_memory_state = new_conversation_memory_state()
+    conversation_thread_id = str(uuid.uuid4())
 
     def flush_cli_memory_tail() -> None:
         nonlocal conversation_memory_state
@@ -401,11 +410,10 @@ def main():
             print("Conversation ended.")
             break
 
-        # Add the new user message to the existing conversation.
-        turn_messages = conversation_history + [
-            HumanMessage(content=x)
-        ]
-        thread_id = str(uuid.uuid4())
+        # The fixed LangGraph thread already contains earlier turns, so append
+        # only this user message. turn_id isolates all per-turn side state.
+        turn_messages = [HumanMessage(content=x)]
+        turn_id = str(uuid.uuid4())
         activity_events: list[dict] = []
         approved_tools: list[str] = []
 
@@ -439,9 +447,10 @@ def main():
                     approved_tools,
                 ) = run_cli_agent_with_approvals(
                     agent_input,
-                    thread_id,
+                    conversation_thread_id,
                     activity_events,
                     approved_tools,
+                    turn_id,
                 )
 
                 elapse = time.perf_counter() - start_time
@@ -477,7 +486,7 @@ def main():
                 )
 
                 cleanup_generated_test_scripts(
-                    thread_id,
+                    turn_id,
                     activity_events,
                 )
 
@@ -508,7 +517,7 @@ def main():
                 # Recover everything checkpointed before the recursion error.
                 conversation_history = get_checkpoint_messages(
                     make_config(
-                        thread_id,
+                        conversation_thread_id,
                         tags=["cli", "local"],
                     )
                 )
@@ -535,7 +544,7 @@ def main():
                     )
 
                     cleanup_generated_test_scripts(
-                        thread_id,
+                        turn_id,
                         activity_events,
                     )
 
@@ -576,7 +585,7 @@ def main():
                     cleanup_generated_test_scripts,
                 )
                 cleanup_generated_test_scripts(
-                    thread_id,
+                    turn_id,
                     activity_events,
                 )
                 break
@@ -597,7 +606,7 @@ def main():
                     cleanup_generated_test_scripts,
                 )
                 cleanup_generated_test_scripts(
-                    thread_id,
+                    turn_id,
                     activity_events,
                 )
 
