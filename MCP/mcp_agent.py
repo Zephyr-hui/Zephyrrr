@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -17,8 +18,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SERVER_PATH = PROJECT_ROOT / "MCP" / "workspace_mcp_server.py"
 
 
-async def main() -> None:
-    model_name = os.getenv("DEEPSEEK_MODEL")
+async def create_mcp_agent(
+    *,
+    model_name: str | None = None,
+    temperature: float = 0.3,
+) -> tuple[Any, list[Any]]:
+    """Create the conversational Agent and load its workspace MCP tools."""
+
+    model_name = model_name or os.getenv("DEEPSEEK_MODEL")
     if not model_name:
         raise ValueError("DEEPSEEK_MODEL is not set in .env")
 
@@ -28,6 +35,12 @@ async def main() -> None:
                 "transport": "stdio",
                 "command": sys.executable,
                 "args": [str(SERVER_PATH)],
+                "env": {
+                    "AGENT_WORKSPACE": os.getenv(
+                        "AGENT_WORKSPACE",
+                        str(PROJECT_ROOT),
+                    ),
+                },
             }
         }
     )
@@ -36,7 +49,7 @@ async def main() -> None:
     agent = create_agent(
         model=ChatDeepSeek(
             model=model_name,
-            temperature=0.3,
+            temperature=temperature,
         ),
         tools=mcp_tools,
         system_prompt=(
@@ -45,6 +58,12 @@ async def main() -> None:
             "inspected files unless you actually used the relevant tool."
         ),
     )
+
+    return agent, mcp_tools
+
+
+async def main() -> None:
+    agent, mcp_tools = await create_mcp_agent()
 
     conversation_history = []
 

@@ -9,6 +9,7 @@ Agent defined in `agent.py`. It does not import or launch `gradio_app/app.py`.
 - `fixtures/`: initial files copied into an isolated workspace for each run.
 - `run_eval.py`: Agent runner, approval simulator, assertions, trace collector,
   and report generator.
+- `run_mcp_eval.py`: isolated basic smoke evaluation for `MCP/mcp_agent.py`.
 - `compare.py`: baseline/candidate report comparison.
 - `.runs/`: disposable isolated workspaces (gitignored).
 - `results/`: JSON and Markdown reports (gitignored).
@@ -43,6 +44,16 @@ python -m eva.run_eval --tier basic --repeat 3 --label baseline-v1
 python -m eva.run_eval --tier composite --repeat 3 --label baseline-v1
 python -m eva.run_eval --tier stress --repeat 3 --label baseline-v1
 ```
+
+Run the basic MCP Agent evaluation:
+
+```powershell
+python -m eva.run_mcp_eval
+```
+
+This creates an isolated workspace, verifies that the expected workspace MCP
+tools are loaded, asks the Agent to read a fixed marker file, and checks both
+the tool trace and final answer. Add `--keep-run` to retain its workspace.
 
 The context-avoidance and context-compression cases both generate a large
 fixture and are skipped unless explicitly enabled. Run them independently:
