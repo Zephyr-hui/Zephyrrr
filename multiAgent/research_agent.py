@@ -13,6 +13,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from pyfiglet import Figlet
 
+from multiAgent.core.checkpoint_recovery import (
+    stream_with_checkpoint_recovery,
+)
 from multiAgent.core.model import create_agent_runtime
 from multiAgent.prompts.research import RESEARCH_AGENT_PROMPT
 from tools.arxiv_tool import arxiv_search
@@ -113,7 +116,9 @@ def run_research_agent(
     """Run one research turn and return the checkpointed message history."""
 
     config = make_config(thread_id, tags)
-    for _ in get_research_agent().stream(
+    agent = get_research_agent()
+    for _ in stream_with_checkpoint_recovery(
+        agent,
         agent_input,
         config=config,
         stream_mode="updates",

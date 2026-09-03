@@ -18,6 +18,9 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 from pyfiglet import Figlet
 
+from multiAgent.core.checkpoint_recovery import (
+    ainvoke_with_checkpoint_recovery,
+)
 from multiAgent.core.model import create_llm
 from multiAgent.developer_agent import run_developer_agent
 from multiAgent.prompts.supervisor_prompt import SUPERVISOR_PROMPT
@@ -835,7 +838,9 @@ async def run_supervisor(
 ) -> MultiAgentState:
     """Run a new user task until completion or Developer approval is needed."""
 
-    result = await get_supervisor_graph().ainvoke(
+    graph = get_supervisor_graph()
+    result = await ainvoke_with_checkpoint_recovery(
+        graph,
         new_task_state(user_request, conversation_thread_id),
         config=make_config(conversation_thread_id),
     )
@@ -904,7 +909,9 @@ async def resume_supervisor(
     if approved_tools is not None:
         update["approved_tools"] = approved_tools
 
-    result = await get_supervisor_graph().ainvoke(
+    graph = get_supervisor_graph()
+    result = await ainvoke_with_checkpoint_recovery(
+        graph,
         update,
         config=make_config(conversation_thread_id),
     )

@@ -20,6 +20,9 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pyfiglet import Figlet
 
+from multiAgent.core.checkpoint_recovery import (
+    astream_with_checkpoint_recovery,
+)
 from multiAgent.core.model import create_agent_runtime
 from multiAgent.prompts.developer import DEVELOPER_AGENT_PROMPT
 from tools import file_tools, matlab_tools
@@ -254,7 +257,8 @@ async def run_developer_agent(
     interrupt_value: dict[str, Any] | None = None
     agent = await get_developer_agent()
 
-    async for chunk in agent.astream(
+    async for chunk in astream_with_checkpoint_recovery(
+        agent,
         agent_input,
         config=config,
         stream_mode="updates",
