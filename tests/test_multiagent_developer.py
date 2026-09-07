@@ -83,7 +83,11 @@ def test_create_developer_agent_uses_shared_runtime_and_hitl(monkeypatch):
         "run_matlab",
     ]
     assert captured["checkpointer"] == "checkpoint"
-    assert len(captured["middleware"]) == 1
+    assert len(captured["middleware"]) == 2
+    assert isinstance(
+        captured["middleware"][-1],
+        developer_agent.SideEffectRecoveryMiddleware,
+    )
 
 
 def test_run_developer_agent_reports_interrupt(monkeypatch):
@@ -102,7 +106,7 @@ def test_run_developer_agent_reports_interrupt(monkeypatch):
                 },
             }
 
-        def get_state(self, config):
+        async def aget_state(self, config):
             return SimpleNamespace(values={"messages": expected_messages})
 
     async def fake_get_agent():
@@ -148,8 +152,9 @@ def test_approval_cache_excludes_every_delete(monkeypatch):
     ]
     call_index = 0
 
-    async def fake_run(agent_input, thread_id, *, tags=None):
+    async def fake_run(agent_input, thread_id, *, tags=None, turn_id=None):
         nonlocal call_index
+        assert turn_id == "turn-1"
         interrupt = interrupts[call_index]
         call_index += 1
         return [AIMessage(content="done")], interrupt

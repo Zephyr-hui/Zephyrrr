@@ -9,14 +9,14 @@ from typing import Any
 from langchain.agents.middleware.types import InputAgentState
 from langchain.tools import tool
 from langchain_core.messages import AnyMessage, HumanMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from pyfiglet import Figlet
 
 from multiAgent.core.checkpoint_recovery import (
-    stream_with_checkpoint_recovery,
+    astream_with_checkpoint_recovery,
 )
 from multiAgent.core.model import create_agent_runtime
+from multiAgent.core.persistence import open_persistent_checkpointer
 from multiAgent.prompts.research import RESEARCH_AGENT_PROMPT
 from tools.arxiv_tool import arxiv_search
 from tools.crossref import crossref_search
@@ -59,7 +59,7 @@ RESEARCH_TOOLS = [
 
 RECURSION_LIMIT = 1000
 
-_research_checkpointer = InMemorySaver()
+_research_checkpointer: Any | None = None
 _research_agent: Any | None = None
 
 
@@ -69,11 +69,21 @@ def create_research_agent(
 ) -> Any:
     """Create a Research Agent using the shared multi-Agent model stack."""
 
+    if checkpointer is None:
+        raise RuntimeError("Research Agent checkpointer is not configured.")
     return create_agent_runtime(
         tools=RESEARCH_TOOLS,
         system_prompt=RESEARCH_AGENT_PROMPT,
-        checkpointer=checkpointer or InMemorySaver(),
+        checkpointer=checkpointer,
     )
+
+
+def configure_research_checkpointer(checkpointer: Any | None) -> None:
+    """Set the process-lifetime saver and invalidate the compiled graph."""
+
+    global _research_agent, _research_checkpointer
+    _research_agent = None
+    _research_checkpointer = checkpointer
 
 
 def get_research_agent() -> Any:
@@ -81,6 +91,10 @@ def get_research_agent() -> Any:
 
     global _research_agent
     if _research_agent is None:
+        if _research_checkpointer is None:
+            raise RuntimeError(
+                "Research Agent requires a persistent checkpointer."
+            )
         _research_agent = create_research_agent(
             checkpointer=_research_checkpointer,
         )
@@ -100,14 +114,16 @@ def make_config(
     }
 
 
-def get_checkpoint_messages(config: dict[str, Any]) -> list[AnyMessage]:
+async def get_checkpoint_messages(
+    config: dict[str, Any],
+) -> list[AnyMessage]:
     """Read messages currently stored in the research checkpoint."""
 
-    snapshot = get_research_agent().get_state(config)
+    snapshot = await get_research_agent().aget_state(config)
     return list(snapshot.values.get("messages", []))
 
 
-def run_research_agent(
+async def run_research_agent(
     agent_input: InputAgentState,
     thread_id: str,
     *,
@@ -117,15 +133,16 @@ def run_research_agent(
 
     config = make_config(thread_id, tags)
     agent = get_research_agent()
-    for _ in stream_with_checkpoint_recovery(
+    async for _ in astream_with_checkpoint_recovery(
         agent,
         agent_input,
         config=config,
+        resume_existing_failure=True,
         stream_mode="updates",
         version="v2",
     ):
         pass
-    return get_checkpoint_messages(config)
+    return await get_checkpoint_messages(config)
 
 
 def render_answer(content: Any) -> None:
@@ -140,7 +157,7 @@ def render_answer(content: Any) -> None:
         print(text)
 
 
-def main() -> None:
+async def _run_cli() -> None:
     """Run the Research Agent as a continuous CLI conversation."""
 
     print(Figlet(font="standard").renderText("Research"))
@@ -191,7 +208,7 @@ def main() -> None:
             print("\nResearch Agent | Gathering and synthesizing...\n")
 
             try:
-                messages = run_research_agent(
+                messages = await run_research_agent(
                     {"messages": turn_messages},
                     conversation_thread_id,
                     tags=["multi-agent", "research", "cli"],
@@ -242,5 +259,16 @@ def main() -> None:
                 raise
 
 
+async def main() -> None:
+    """Run the standalone Research CLI with persistent checkpoints."""
+
+    async with open_persistent_checkpointer() as checkpointer:
+        configure_research_checkpointer(checkpointer)
+        try:
+            await _run_cli()
+        finally:
+            configure_research_checkpointer(None)
+
+
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

@@ -15,7 +15,6 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.agents.middleware.types import InputAgentState
 from langchain_core.messages import AnyMessage, HumanMessage
 from langchain_mcp_adapters.client import MultiServerMCPClient
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pyfiglet import Figlet
@@ -24,6 +23,8 @@ from multiAgent.core.checkpoint_recovery import (
     astream_with_checkpoint_recovery,
 )
 from multiAgent.core.model import create_agent_runtime
+from multiAgent.core.side_effect_recovery import SideEffectRecoveryMiddleware
+from multiAgent.core.persistence import open_persistent_checkpointer
 from multiAgent.prompts.developer import DEVELOPER_AGENT_PROMPT
 from tools import file_tools, matlab_tools
 from tools.file_tools import (
@@ -71,7 +72,7 @@ RECURSION_LIMIT = 1000
 ApprovalDecision = Literal["approve", "reject"]
 ApprovalDecisionProvider = Callable[[dict[str, Any]], ApprovalDecision]
 
-_developer_checkpointer = InMemorySaver()
+_developer_checkpointer: Any | None = None
 _developer_agent: Any | None = None
 _workspace_mcp_client: MultiServerMCPClient | None = None
 _workspace_mcp_tools: list[Any] | None = None
@@ -185,6 +186,8 @@ async def create_developer_agent(
 ) -> Any:
     """Create the hybrid Developer Agent with shared model configuration."""
 
+    if checkpointer is None:
+        raise RuntimeError("Developer Agent checkpointer is not configured.")
     configure_local_workspace()
     remote_tools = (
         list(mcp_tools)
@@ -203,13 +206,24 @@ async def create_developer_agent(
                 ),
             )
         )
+    # Keep this inside HumanInTheLoopMiddleware so registry entries are made
+    # only after approval. Completed entries short-circuit the real tool call.
+    middleware.append(SideEffectRecoveryMiddleware())
 
     return create_agent_runtime(
         tools=compose_developer_tools(remote_tools),
         system_prompt=DEVELOPER_AGENT_PROMPT,
-        checkpointer=checkpointer or InMemorySaver(),
+        checkpointer=checkpointer,
         middleware=middleware,
     )
+
+
+def configure_developer_checkpointer(checkpointer: Any | None) -> None:
+    """Set the process-lifetime saver and invalidate the compiled graph."""
+
+    global _developer_agent, _developer_checkpointer
+    _developer_agent = None
+    _developer_checkpointer = checkpointer
 
 
 async def get_developer_agent() -> Any:
@@ -217,6 +231,10 @@ async def get_developer_agent() -> Any:
 
     global _developer_agent
     if _developer_agent is None:
+        if _developer_checkpointer is None:
+            raise RuntimeError(
+                "Developer Agent requires a persistent checkpointer."
+            )
         _developer_agent = await create_developer_agent(
             checkpointer=_developer_checkpointer,
         )
@@ -226,11 +244,15 @@ async def get_developer_agent() -> Any:
 def make_config(
     thread_id: str,
     tags: list[str] | None = None,
+    turn_id: str | None = None,
 ) -> dict[str, Any]:
     """Build a LangGraph config for one developer conversation."""
 
     return {
-        "configurable": {"thread_id": thread_id},
+        "configurable": {
+            "thread_id": thread_id,
+            "turn_id": turn_id or "standalone-turn",
+        },
         "recursion_limit": RECURSION_LIMIT,
         "tags": tags or ["multi-agent", "developer"],
     }
@@ -241,7 +263,7 @@ async def get_checkpoint_messages(
 ) -> list[AnyMessage]:
     """Read messages currently stored in the Developer checkpoint."""
 
-    snapshot = (await get_developer_agent()).get_state(config)
+    snapshot = await (await get_developer_agent()).aget_state(config)
     return list(snapshot.values.get("messages", []))
 
 
@@ -250,10 +272,11 @@ async def run_developer_agent(
     thread_id: str,
     *,
     tags: list[str] | None = None,
+    turn_id: str | None = None,
 ) -> tuple[list[AnyMessage], dict[str, Any] | None]:
     """Run until completion or HITL interruption for Supervisor integration."""
 
-    config = make_config(thread_id, tags)
+    config = make_config(thread_id, tags, turn_id)
     interrupt_value: dict[str, Any] | None = None
     agent = await get_developer_agent()
 
@@ -261,6 +284,7 @@ async def run_developer_agent(
         agent,
         agent_input,
         config=config,
+        resume_existing_failure=True,
         stream_mode="updates",
         version="v2",
     ):
@@ -285,12 +309,12 @@ async def run_developer_agent_with_approvals(
 ) -> tuple[list[AnyMessage], set[str]]:
     """Resolve local-tool approvals, caching non-delete tools for one turn."""
 
-    del turn_id  # The caller owns its lifecycle; this function is one turn.
     approved = set(approved_tools or set())
     messages, interrupt = await run_developer_agent(
         agent_input,
         thread_id,
         tags=tags,
+        turn_id=turn_id,
     )
 
     while interrupt:
@@ -322,6 +346,7 @@ async def run_developer_agent_with_approvals(
             Command(resume={"decisions": decisions}),
             thread_id,
             tags=tags,
+            turn_id=turn_id,
         )
 
     return messages, approved
@@ -339,7 +364,7 @@ def render_answer(content: Any) -> None:
         print(text)
 
 
-async def main() -> None:
+async def _run_cli() -> None:
     """Run the hybrid Developer Agent as a continuous CLI conversation."""
 
     print(Figlet(font="standard").renderText("Developer"))
@@ -459,6 +484,17 @@ async def main() -> None:
             except Exception:
                 flush_memory_tail()
                 raise
+
+
+async def main() -> None:
+    """Run the standalone Developer CLI with persistent checkpoints."""
+
+    async with open_persistent_checkpointer() as checkpointer:
+        configure_developer_checkpointer(checkpointer)
+        try:
+            await _run_cli()
+        finally:
+            configure_developer_checkpointer(None)
 
 
 if __name__ == "__main__":

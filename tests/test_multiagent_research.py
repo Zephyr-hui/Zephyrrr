@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -33,16 +34,19 @@ def test_run_research_agent_uses_fixed_thread_and_new_input(monkeypatch):
     expected_messages = [AIMessage(content="research complete")]
 
     class FakeAgent:
-        def stream(self, agent_input, *, config, stream_mode, version):
+        async def astream(self, agent_input, *, config, stream_mode, version):
             captured["input"] = agent_input
             captured["config"] = config
             captured["stream_mode"] = stream_mode
             captured["version"] = version
             yield {"type": "updates", "data": {}}
 
-        def get_state(self, config):
-            assert config == captured["config"]
-            return SimpleNamespace(values={"messages": expected_messages})
+        async def aget_state(self, config):
+            return SimpleNamespace(
+                values={"messages": expected_messages},
+                next=(),
+                tasks=(),
+            )
 
     monkeypatch.setattr(
         research_agent,
@@ -51,9 +55,11 @@ def test_run_research_agent_uses_fixed_thread_and_new_input(monkeypatch):
     )
     new_message = HumanMessage(content="new research question")
 
-    result = research_agent.run_research_agent(
-        {"messages": [new_message]},
-        "conversation-thread",
+    result = asyncio.run(
+        research_agent.run_research_agent(
+            {"messages": [new_message]},
+            "conversation-thread",
+        )
     )
 
     assert result == expected_messages

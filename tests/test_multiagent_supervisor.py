@@ -55,6 +55,17 @@ def test_graph_has_no_direct_specialist_edges():
     assert ("developer", "research") not in edges
 
 
+def test_persistent_cli_arguments_are_mutually_exclusive():
+    resume = supervisor._parse_cli_args(["--resume", "thread-123"])
+    latest = supervisor._parse_cli_args(["--resume-latest"])
+    new = supervisor._parse_cli_args([])
+
+    assert resume.resume == "thread-123"
+    assert latest.resume_latest is True
+    assert new.resume is None
+    assert new.resume_latest is False
+
+
 def test_local_pdf_summary_routes_to_research_without_llm(monkeypatch):
     class UnexpectedRouter:
         async def ainvoke(self, messages):
@@ -336,7 +347,8 @@ def test_two_consecutive_duplicate_results_stop_before_router(monkeypatch):
 def test_developer_receives_validated_handoff(monkeypatch):
     captured = {}
 
-    async def fake_run(agent_input, thread_id, *, tags=None):
+    async def fake_run(agent_input, thread_id, *, tags=None, turn_id=None):
+        assert turn_id
         captured["prompt"] = agent_input["messages"][0].content
         return [AIMessage(content="implementation complete")], None
 
@@ -365,7 +377,8 @@ def test_narrative_research_is_formatted_before_developer(monkeypatch):
 
     captured = {}
 
-    async def fake_run(agent_input, thread_id, *, tags=None):
+    async def fake_run(agent_input, thread_id, *, tags=None, turn_id=None):
+        assert turn_id
         captured["prompt"] = agent_input["messages"][0].content
         return [AIMessage(content="implemented")], None
 
@@ -408,12 +421,13 @@ def test_research_returns_to_supervisor_before_finish(monkeypatch):
         "get_supervisor_router",
         lambda: decisions,
     )
+    async def fake_research(agent_input, thread_id, tags=None):
+        return [AIMessage(content="Research findings")]
+
     monkeypatch.setattr(
         supervisor,
         "run_research_agent",
-        lambda agent_input, thread_id, tags=None: [
-            AIMessage(content="Research findings")
-        ],
+        fake_research,
     )
     graph = supervisor.create_supervisor_graph(
         checkpointer=InMemorySaver()
@@ -454,7 +468,10 @@ def test_developer_approval_resumes_only_through_supervisor(monkeypatch):
         lambda: decisions,
     )
 
-    async def fake_developer(agent_input, thread_id, *, tags=None):
+    async def fake_developer(
+        agent_input, thread_id, *, tags=None, turn_id=None
+    ):
+        assert turn_id
         if isinstance(agent_input, Command):
             return [AIMessage(content="Developer result")], None
         return (

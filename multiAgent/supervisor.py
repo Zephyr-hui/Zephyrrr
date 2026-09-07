@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import argparse
 import hashlib
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
@@ -19,12 +19,25 @@ from pydantic import BaseModel, Field
 from pyfiglet import Figlet
 
 from multiAgent.core.checkpoint_recovery import (
+    CheckpointRecoveryExhausted,
     ainvoke_with_checkpoint_recovery,
 )
 from multiAgent.core.model import create_llm
-from multiAgent.developer_agent import run_developer_agent
+from multiAgent.core.persistence import (
+    latest_recoverable_session,
+    list_sessions,
+    open_persistent_checkpointer,
+    save_session,
+)
+from multiAgent.developer_agent import (
+    configure_developer_checkpointer,
+    run_developer_agent,
+)
 from multiAgent.prompts.supervisor_prompt import SUPERVISOR_PROMPT
-from multiAgent.research_agent import run_research_agent
+from multiAgent.research_agent import (
+    configure_research_checkpointer,
+    run_research_agent,
+)
 from utils.approval_policy import action_arguments, protected_action_name
 from utils.conversation_memory import (
     flush_conversation_memory,
@@ -184,7 +197,7 @@ class MultiAgentState(TypedDict, total=False):
     approved_tools: list[str]
 
 
-_supervisor_checkpointer = InMemorySaver()
+_supervisor_checkpointer: Any | None = None
 _supervisor_graph: Any | None = None
 _supervisor_router: Any | None = None
 _handoff_formatter: Any | None = None
@@ -648,8 +661,7 @@ async def research_node(state: MultiAgentState) -> dict[str, Any]:
         "Return focused findings. If implementation may follow, organize the "
         "result using the ResearchHandoff fields defined in your system prompt."
     )
-    messages = await asyncio.to_thread(
-        run_research_agent,
+    messages = await run_research_agent(
         {"messages": [HumanMessage(content=prompt)]},
         state["research_thread_id"],
         tags=["multi-agent", "supervisor", "research"],
@@ -719,6 +731,7 @@ async def developer_node(state: MultiAgentState) -> dict[str, Any]:
         agent_input,
         state["developer_thread_id"],
         tags=["multi-agent", "supervisor", "developer"],
+        turn_id=state["turn_id"],
     )
 
     if interrupt:
@@ -774,9 +787,17 @@ def create_supervisor_graph(
     builder.add_edge("research", "supervisor")
     builder.add_edge("developer", "supervisor")
 
-    return builder.compile(
-        checkpointer=checkpointer or InMemorySaver()
-    )
+    return builder.compile(checkpointer=checkpointer)
+
+
+def configure_supervisor_checkpointer(checkpointer: Any | None) -> None:
+    """Configure one persistent saver for Supervisor and both child graphs."""
+
+    global _supervisor_graph, _supervisor_checkpointer
+    _supervisor_graph = None
+    _supervisor_checkpointer = checkpointer
+    configure_research_checkpointer(checkpointer)
+    configure_developer_checkpointer(checkpointer)
 
 
 def get_supervisor_graph() -> Any:
@@ -784,6 +805,10 @@ def get_supervisor_graph() -> Any:
 
     global _supervisor_graph
     if _supervisor_graph is None:
+        if _supervisor_checkpointer is None:
+            raise RuntimeError(
+                "Supervisor requires a persistent checkpointer."
+            )
         _supervisor_graph = create_supervisor_graph(
             checkpointer=_supervisor_checkpointer,
         )
@@ -948,11 +973,107 @@ def render_answer(content: Any) -> None:
         print(text)
 
 
-async def main() -> None:
-    """Run the routed multi-Agent system as a continuous CLI."""
+def _parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run or recover the persistent Zephyrrr multi-Agent CLI."
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--new",
+        action="store_true",
+        help="Start a new persistent conversation (the default).",
+    )
+    selection.add_argument(
+        "--resume",
+        metavar="THREAD_ID",
+        help="Open a known conversation and recover unfinished work.",
+    )
+    selection.add_argument(
+        "--resume-latest",
+        action="store_true",
+        help="Recover the most recently updated unfinished conversation.",
+    )
+    selection.add_argument(
+        "--list-sessions",
+        action="store_true",
+        help="List recently persisted conversation IDs and exit.",
+    )
+    return parser.parse_args(argv)
+
+
+async def _print_persisted_sessions() -> None:
+    sessions = await list_sessions(limit=30)
+    if not sessions:
+        print("No persistent multi-Agent conversations were found.")
+        return
+    print("Thread ID | Status | Phase | Updated")
+    for session in sessions:
+        print(
+            f"{session['conversation_thread_id']} | "
+            f"{session['status']} | "
+            f"{session['current_phase'] or '-'} | "
+            f"{session['updated_at']}"
+        )
+
+
+async def recover_persisted_task(
+    conversation_thread_id: str,
+    decision_provider: ApprovalDecisionProvider,
+) -> MultiAgentState | None:
+    """Resume an unfinished Supervisor task without replaying user input."""
+
+    graph = get_supervisor_graph()
+    config = make_config(conversation_thread_id)
+    snapshot = await graph.aget_state(config)
+    if not snapshot.values:
+        return None
+
+    state = MultiAgentState(**snapshot.values)
+    if state.get("pending_approval"):
+        await save_session(
+            conversation_thread_id,
+            status="awaiting_approval",
+            current_phase=str(state.get("phase", "")),
+            last_user_request=str(state.get("user_request", "")),
+        )
+        return await resolve_supervisor_approvals(
+            state,
+            conversation_thread_id,
+            decision_provider,
+        )
+
+    if not snapshot.next:
+        return None
+
+    result = await ainvoke_with_checkpoint_recovery(
+        graph,
+        None,
+        config=config,
+    )
+    state = MultiAgentState(**result)
+    if state.get("pending_approval"):
+        await save_session(
+            conversation_thread_id,
+            status="awaiting_approval",
+            current_phase=str(state.get("phase", "")),
+            last_user_request=str(state.get("user_request", "")),
+        )
+        state = await resolve_supervisor_approvals(
+            state,
+            conversation_thread_id,
+            decision_provider,
+        )
+    return state
+
+
+async def _run_cli(
+    conversation_thread_id: str,
+    *,
+    recover_on_start: bool,
+) -> None:
+    """Run one CLI session after its persistent saver is configured."""
 
     print(Figlet(font="standard").renderText("Supervisor"))
-    conversation_thread_id = str(uuid.uuid4())
     conversation_memory_state = new_conversation_memory_state()
 
     def flush_memory_tail() -> None:
@@ -975,6 +1096,51 @@ async def main() -> None:
         choice = input("Approve this operation? [y/N]: ").strip().lower()
         return "approve" if choice == "y" else "reject"
 
+    print(f"Persistent conversation_thread_id: {conversation_thread_id}")
+
+    if recover_on_start:
+        print("Checking for unfinished checkpointed work...")
+        try:
+            recovered = await recover_persisted_task(
+                conversation_thread_id,
+                prompt_for_decision,
+            )
+        except CheckpointRecoveryExhausted as error:
+            await save_session(
+                conversation_thread_id,
+                status="failed_recoverable",
+                last_error=str(error),
+            )
+            print(
+                "Recovery is still blocked by the LLM connection. "
+                "The checkpoint remains on disk. Retry later with:\n"
+                "python -m multiAgent.supervisor --resume "
+                f"{conversation_thread_id}"
+            )
+            return
+
+        if recovered is not None:
+            recovered_request = str(recovered.get("user_request", ""))
+            recovered_final = (
+                recovered.get("final_response")
+                or _fallback_final_response(recovered)
+            )
+            print("Recovered unfinished task from its latest checkpoint.")
+            render_answer(recovered_final)
+            conversation_memory_state, _ = record_conversation_exchange(
+                conversation_memory_state,
+                recovered_request,
+                recovered_final,
+            )
+            await save_session(
+                conversation_thread_id,
+                status="idle",
+                current_phase=str(recovered.get("phase", "done")),
+                last_user_request=recovered_request,
+            )
+        else:
+            print("No unfinished task was found; conversation history is ready.")
+
     print(
         "\nSupervisor is ready."
         "\nType 'exit' or 'quit' to end the conversation.\n"
@@ -986,6 +1152,10 @@ async def main() -> None:
         except (EOFError, KeyboardInterrupt):
             print()
             flush_memory_tail()
+            await save_session(
+                conversation_thread_id,
+                status="closed",
+            )
             print("Conversation ended.")
             break
 
@@ -993,28 +1163,77 @@ async def main() -> None:
             continue
         if user_request.lower() in {"exit", "quit"}:
             flush_memory_tail()
+            await save_session(
+                conversation_thread_id,
+                status="closed",
+            )
             print("Conversation ended.")
             break
 
         started_at = time.perf_counter()
         print("\nSupervisor | Routing task...\n")
+        await save_session(
+            conversation_thread_id,
+            status="running",
+            current_phase="routing",
+            last_user_request=user_request,
+        )
         try:
             state = await run_supervisor(
                 user_request,
                 conversation_thread_id,
             )
+            if state.get("pending_approval"):
+                await save_session(
+                    conversation_thread_id,
+                    status="awaiting_approval",
+                    current_phase=str(state.get("phase", "")),
+                    last_user_request=user_request,
+                )
             state = await resolve_supervisor_approvals(
                 state,
                 conversation_thread_id,
                 prompt_for_decision,
             )
         except GraphRecursionError:
-            print("Supervisor recursion limit reached; checkpoint retained.")
-            continue
+            await save_session(
+                conversation_thread_id,
+                status="failed_recoverable",
+                last_user_request=user_request,
+                last_error="Supervisor recursion limit reached",
+            )
+            print("Supervisor recursion limit reached; checkpoint saved to disk.")
+            break
+        except CheckpointRecoveryExhausted as error:
+            await save_session(
+                conversation_thread_id,
+                status="failed_recoverable",
+                last_user_request=user_request,
+                last_error=str(error),
+            )
+            print(
+                "LLM recovery attempts were exhausted; checkpoint saved.\n"
+                "Resume later with:\n"
+                "python -m multiAgent.supervisor --resume "
+                f"{conversation_thread_id}"
+            )
+            break
         except KeyboardInterrupt:
-            print("\nCurrent routed task interrupted; checkpoint retained.")
-            continue
-        except Exception:
+            await save_session(
+                conversation_thread_id,
+                status="failed_recoverable",
+                last_user_request=user_request,
+                last_error="Interrupted by user",
+            )
+            print("\nCurrent task interrupted; checkpoint saved to disk.")
+            break
+        except Exception as error:
+            await save_session(
+                conversation_thread_id,
+                status="failed_nonrecoverable",
+                last_user_request=user_request,
+                last_error=f"{type(error).__name__}: {error}",
+            )
             flush_memory_tail()
             raise
 
@@ -1022,6 +1241,12 @@ async def main() -> None:
         final = state.get("final_response") or _fallback_final_response(state)
         print(f"\nSupervisor | Completed ({elapsed:.1f}s).")
         render_answer(final)
+        await save_session(
+            conversation_thread_id,
+            status="idle",
+            current_phase=str(state.get("phase", "done")),
+            last_user_request=user_request,
+        )
 
         conversation_memory_state, saved = record_conversation_exchange(
             conversation_memory_state,
@@ -1030,6 +1255,42 @@ async def main() -> None:
         )
         if saved:
             print("Multi-Agent memory checkpoint saved to ChromaDB.")
+
+
+async def main(argv: Sequence[str] | None = None) -> None:
+    """Open persistent storage, then create or recover a CLI conversation."""
+
+    args = _parse_cli_args(argv)
+    if args.list_sessions:
+        await _print_persisted_sessions()
+        return
+
+    recover_on_start = bool(args.resume or args.resume_latest)
+    if args.resume:
+        conversation_thread_id = str(args.resume)
+    elif args.resume_latest:
+        session = await latest_recoverable_session()
+        if session is None:
+            print("No unfinished persistent conversation was found.")
+            return
+        conversation_thread_id = session["conversation_thread_id"]
+    else:
+        conversation_thread_id = str(uuid.uuid4())
+        await save_session(
+            conversation_thread_id,
+            status="idle",
+            current_phase="routing",
+        )
+
+    async with open_persistent_checkpointer() as checkpointer:
+        configure_supervisor_checkpointer(checkpointer)
+        try:
+            await _run_cli(
+                conversation_thread_id,
+                recover_on_start=recover_on_start,
+            )
+        finally:
+            configure_supervisor_checkpointer(None)
 
 
 if __name__ == "__main__":

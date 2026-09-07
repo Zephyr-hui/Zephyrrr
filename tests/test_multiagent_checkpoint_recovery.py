@@ -129,6 +129,40 @@ def test_async_stream_recovery_uses_none_instead_of_replaying_input():
     assert inputs[1] is None
 
 
+def test_async_stream_detects_failure_left_by_previous_process():
+    inputs = []
+
+    class FakeGraph:
+        async def astream(self, graph_input, **kwargs):
+            inputs.append(graph_input)
+            yield {"type": "updates", "data": {}}
+
+        async def aget_state(self, config):
+            return SimpleNamespace(
+                next=("model",),
+                tasks=(SimpleNamespace(error="TimeoutError('offline')"),),
+                values={
+                    "messages": [
+                        ToolMessage(content="done", tool_call_id="call-1")
+                    ]
+                },
+            )
+
+    async def collect():
+        return [
+            chunk
+            async for chunk in astream_with_checkpoint_recovery(
+                FakeGraph(),
+                {"messages": [HumanMessage(content="must not replay")]},
+                config={"configurable": {"thread_id": "restart"}},
+                resume_existing_failure=True,
+            )
+        ]
+
+    assert asyncio.run(collect())
+    assert inputs == [None]
+
+
 def test_non_transient_error_does_not_read_or_resume_checkpoint():
     class FakeGraph:
         async def ainvoke(self, graph_input, *, config):

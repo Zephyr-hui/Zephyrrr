@@ -26,6 +26,13 @@ def _snapshot_can_resume(snapshot: Any) -> bool:
     return bool(getattr(snapshot, "next", ()))
 
 
+def _snapshot_has_failed_task(snapshot: Any) -> bool:
+    return any(
+        bool(getattr(task, "error", None))
+        for task in getattr(snapshot, "tasks", ())
+    )
+
+
 def _checkpoint_message_counts(snapshot: Any) -> tuple[int, int]:
     values = getattr(snapshot, "values", {}) or {}
     messages = list(values.get("messages", []))
@@ -58,12 +65,22 @@ def stream_with_checkpoint_recovery(
     graph_input: Any,
     *,
     config: dict[str, Any],
+    resume_existing_failure: bool = False,
     **stream_kwargs: Any,
 ) -> Iterator[Any]:
     """Stream synchronously, resuming a transient failure with input=None."""
 
     current_input = graph_input
     recoveries = 0
+    if resume_existing_failure and current_input is not None:
+        snapshot = graph.get_state(config)
+        if (
+            _snapshot_can_resume(snapshot)
+            and _snapshot_has_failed_task(snapshot)
+        ):
+            _log_recovery(snapshot, 1)
+            current_input = None
+            recoveries = 1
     while True:
         try:
             yield from graph.stream(
@@ -99,12 +116,22 @@ async def astream_with_checkpoint_recovery(
     graph_input: Any,
     *,
     config: dict[str, Any],
+    resume_existing_failure: bool = False,
     **stream_kwargs: Any,
 ) -> AsyncIterator[Any]:
     """Stream asynchronously, resuming a transient failure with input=None."""
 
     current_input = graph_input
     recoveries = 0
+    if resume_existing_failure and current_input is not None:
+        snapshot = await _aget_state(graph, config)
+        if (
+            _snapshot_can_resume(snapshot)
+            and _snapshot_has_failed_task(snapshot)
+        ):
+            _log_recovery(snapshot, 1)
+            current_input = None
+            recoveries = 1
     while True:
         try:
             async for chunk in graph.astream(

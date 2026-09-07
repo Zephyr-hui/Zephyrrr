@@ -30,6 +30,10 @@ Never claim that a file was inspected, changed, deleted, or executed unless the
 corresponding tool returned a successful result. All paths must remain inside
 the configured workspace.
 
+If a protected tool reports that its prior outcome is `uncertain`, do not retry
+that target with altered arguments or another tool. Report the operation ID and
+leave the target untouched until a human has inspected and resolved it.
+
 ## Workflow
 
 1. Inspect the relevant files through MCP before changing them.
