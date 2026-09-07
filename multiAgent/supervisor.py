@@ -65,6 +65,8 @@ MAX_RESEARCH_RUNS = 2
 MAX_DEVELOPER_RUNS = 2
 MAX_NO_PROGRESS_STREAK = 2
 STATE_TEXT_LIMIT = 24_000
+MAX_CONVERSATION_HISTORY_TURNS = 6
+CONVERSATION_HISTORY_TEXT_LIMIT = 96_000
 
 PDF_CONTENT_MARKERS = (
     ".pdf",
@@ -140,6 +142,33 @@ PDF_DEVELOPER_INTENTS = (
     "script",
 )
 
+MEMORY_TARGET_MARKERS = (
+    "记忆库",
+    "长期记忆",
+    "chromadb",
+    "memory database",
+)
+MEMORY_WRITE_INTENTS = (
+    "保存",
+    "写入",
+    "加入",
+    "存入",
+    "记住",
+    "save",
+    "store",
+    "write",
+    "add",
+)
+MEMORY_WRITE_PHRASES = (
+    "remember this",
+    "remember the above",
+    "save to memory",
+    "store in memory",
+    "write to memory",
+    "add to memory",
+    "add_to_db",
+)
+
 
 class ResearchHandoff(BaseModel):
     """Compact, implementation-ready contract from Research to Developer."""
@@ -195,6 +224,7 @@ class MultiAgentState(TypedDict, total=False):
     pending_approval: dict[str, Any] | None
     approval_decisions: list[dict[str, str]] | None
     approved_tools: list[str]
+    conversation_history: list[dict[str, str]]
 
 
 _supervisor_checkpointer: Any | None = None
@@ -208,6 +238,65 @@ def _bounded(text: object, limit: int = STATE_TEXT_LIMIT) -> str:
     if len(value) <= limit:
         return value
     return value[:limit] + "\n...[truncated for Supervisor routing]"
+
+
+def _normalized_conversation_history(
+    value: object,
+) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    history: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        user = str(item.get("user", "")).strip()
+        assistant = str(item.get("assistant", "")).strip()
+        if not user or not assistant:
+            continue
+        history.append(
+            {
+                "turn_id": str(item.get("turn_id", "")),
+                "user": user,
+                "assistant": assistant,
+            }
+        )
+    return history[-MAX_CONVERSATION_HISTORY_TURNS:]
+
+
+def _history_with_previous_turn(
+    previous_state: object,
+) -> list[dict[str, str]]:
+    """Carry visible results forward without retaining task-local controls."""
+
+    if not isinstance(previous_state, dict):
+        return []
+    history = _normalized_conversation_history(
+        previous_state.get("conversation_history")
+    )
+    user = str(previous_state.get("user_request", "")).strip()
+    assistant = str(previous_state.get("final_response", "")).strip()
+    turn_id = str(previous_state.get("turn_id", ""))
+    if user and assistant and not any(
+        turn_id and item.get("turn_id") == turn_id for item in history
+    ):
+        history.append(
+            {"turn_id": turn_id, "user": user, "assistant": assistant}
+        )
+    return history[-MAX_CONVERSATION_HISTORY_TURNS:]
+
+
+def _render_conversation_history(state: MultiAgentState) -> str:
+    history = _normalized_conversation_history(
+        state.get("conversation_history")
+    )
+    if not history:
+        return "No earlier visible turns."
+    rendered = "\n\n".join(
+        f"Turn {index}\nUser: {_bounded(item['user'], 8_000)}\n"
+        f"Assistant: {_bounded(item['assistant'], 48_000)}"
+        for index, item in enumerate(history, start=1)
+    )
+    return _bounded(rendered, CONVERSATION_HISTORY_TEXT_LIMIT)
 
 
 def _message_content(message: Any) -> str:
@@ -401,6 +490,16 @@ def should_finish_completed_pdf_content(
     return is_pdf_content and not requires_developer
 
 
+def is_memory_write_request(state: MultiAgentState) -> bool:
+    request = str(state.get("user_request", "")).casefold()
+    if any(phrase in request for phrase in MEMORY_WRITE_PHRASES):
+        return True
+    return (
+        any(target in request for target in MEMORY_TARGET_MARKERS)
+        and any(intent in request for intent in MEMORY_WRITE_INTENTS)
+    )
+
+
 def _supervisor_state_prompt(state: MultiAgentState) -> str:
     handoff = state.get("research_handoff")
     handoff_text = (
@@ -413,6 +512,9 @@ Route the current task from the checkpointed state.
 
 User request:
 {_bounded(state.get("user_request"))}
+
+Recent visible conversation history (oldest to newest):
+{_render_conversation_history(state)}
 
 Research runs: {state.get("research_runs", 0)}
 Research run limit: {MAX_RESEARCH_RUNS}
@@ -491,6 +593,42 @@ async def supervisor_node(state: MultiAgentState) -> dict[str, Any]:
                 "Research completed the requested PDF content task; no "
                 "Developer capability is required."
             ),
+            "route_history": history,
+            "supervisor_steps": steps,
+        }
+
+    if (
+        is_memory_write_request(state)
+        and int(state.get("research_runs", 0)) > 0
+        and state.get("research_result")
+    ):
+        history.append("supervisor->finish(memory_write_complete)")
+        return {
+            "next_agent": "finish",
+            "phase": "done",
+            "final_response": state["research_result"],
+            "route_reason": "Research completed the explicit memory write.",
+            "route_history": history,
+            "supervisor_steps": steps,
+        }
+
+    if (
+        is_memory_write_request(state)
+        and int(state.get("research_runs", 0)) == 0
+    ):
+        history.append("supervisor->research(memory_write)")
+        return {
+            "next_agent": "research",
+            "phase": "research",
+            "agent_instruction": (
+                "The user explicitly requested a durable-memory write. "
+                "Resolve references such as 'above' from the recent visible "
+                "conversation below, then call add_to_db exactly once with "
+                "the requested substantive content. Do not store only the "
+                "instruction to remember it.\n\nRecent conversation:\n"
+                + _render_conversation_history(state)
+            ),
+            "route_reason": "Research owns the durable-memory tools.",
             "route_history": history,
             "supervisor_steps": steps,
         }
@@ -826,6 +964,8 @@ def make_config(thread_id: str) -> dict[str, Any]:
 def new_task_state(
     user_request: str,
     conversation_thread_id: str,
+    *,
+    conversation_history: list[dict[str, str]] | None = None,
 ) -> MultiAgentState:
     """Reset task-local state while keeping conversation-level child threads."""
 
@@ -854,6 +994,9 @@ def new_task_state(
         "pending_approval": None,
         "approval_decisions": None,
         "approved_tools": [],
+        "conversation_history": _normalized_conversation_history(
+            conversation_history
+        ),
     }
 
 
@@ -864,10 +1007,19 @@ async def run_supervisor(
     """Run a new user task until completion or Developer approval is needed."""
 
     graph = get_supervisor_graph()
+    config = make_config(conversation_thread_id)
+    snapshot = await graph.aget_state(config)
+    conversation_history = _history_with_previous_turn(
+        snapshot.values if snapshot.values else {}
+    )
     result = await ainvoke_with_checkpoint_recovery(
         graph,
-        new_task_state(user_request, conversation_thread_id),
-        config=make_config(conversation_thread_id),
+        new_task_state(
+            user_request,
+            conversation_thread_id,
+            conversation_history=conversation_history,
+        ),
+        config=config,
     )
     return MultiAgentState(**result)
 

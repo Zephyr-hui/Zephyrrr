@@ -1,9 +1,10 @@
-"""Read-only Research Agent with checkpointed continuous conversation."""
+"""Research and durable-memory Agent with checkpointed conversation."""
 
 from __future__ import annotations
 
 import time
 import uuid
+import hashlib
 from typing import Any
 
 from langchain.agents.middleware.types import InputAgentState
@@ -47,6 +48,45 @@ def query_research_memory(query: str, top_k: int = 3) -> str:
     )
 
 
+@tool("add_to_db")
+def add_research_memory(
+    text: str,
+    metadata: dict[str, Any] | None = None,
+) -> str:
+    """Persist explicitly requested, verified content in long-term memory.
+
+    The content hash is used as a stable document ID, so checkpoint replay or
+    an equivalent repeated request updates the same record instead of creating
+    duplicate ChromaDB documents.
+    """
+
+    if not text.strip():
+        return "Error: memory text must not be empty."
+
+    # Lazy import avoids loading the embedding model until memory is actually
+    # read or written.
+    from retriever import _store_text
+
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    memory_metadata = {
+        str(key): (
+            value
+            if isinstance(value, (str, int, float, bool))
+            else str(value)
+        )
+        for key, value in (metadata or {}).items()
+        if value is not None
+    }
+    memory_metadata.setdefault("source", "explicit_research_memory")
+    memory_metadata["content_sha256"] = digest
+    return _store_text(
+        text,
+        memory_metadata,
+        document_id=f"research-memory-{digest}",
+        upsert=True,
+    )
+
+
 RESEARCH_TOOLS = [
     arxiv_search,
     crossref_search,
@@ -55,6 +95,7 @@ RESEARCH_TOOLS = [
     search_pdf,
     read_pdf,
     query_research_memory,
+    add_research_memory,
 ]
 
 RECURSION_LIMIT = 1000

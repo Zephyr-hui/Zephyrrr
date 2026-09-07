@@ -43,6 +43,16 @@ state remains in SQLite, and execution continues from `snapshot.next`.
 If the saved state is waiting for approval, the CLI presents that approval
 again instead of executing the protected operation automatically.
 
+For a new user turn on the same `conversation_thread_id`, Supervisor carries
+the last six visible user/assistant exchanges into a separate
+`conversation_history` field. Task-local routing state, run counters, approval
+cache, and specialist results are still reset. This lets follow-ups such as
+"use the above result" resolve correctly without contaminating the new task.
+
+Explicit requests to save conversation content to long-term memory route to
+Research, which owns `add_to_db`. Memory entries use a SHA-256 content ID and
+ChromaDB upsert, so replaying the same checkpoint does not create duplicates.
+
 Optional `.env` overrides:
 
 ```env

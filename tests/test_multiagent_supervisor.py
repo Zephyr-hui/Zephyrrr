@@ -66,6 +66,122 @@ def test_persistent_cli_arguments_are_mutually_exclusive():
     assert new.resume_latest is False
 
 
+def test_previous_visible_turn_is_carried_without_task_local_state():
+    previous = supervisor.new_task_state("Summarize paper.pdf", "conversation")
+    previous.update(
+        {
+            "final_response": "The verified summary.",
+            "research_runs": 2,
+            "approved_tools": ["write_file"],
+        }
+    )
+
+    history = supervisor._history_with_previous_turn(previous)
+    current = supervisor.new_task_state(
+        "将上述内容写入记忆库",
+        "conversation",
+        conversation_history=history,
+    )
+
+    assert current["conversation_history"][-1]["assistant"] == (
+        "The verified summary."
+    )
+    assert current["research_runs"] == 0
+    assert current["approved_tools"] == []
+    assert "The verified summary." in supervisor._supervisor_state_prompt(current)
+
+
+def test_run_supervisor_loads_previous_turn_from_checkpoint(monkeypatch):
+    previous = supervisor.new_task_state("First question", "conversation")
+    previous["final_response"] = "First answer"
+    captured = {}
+
+    class FakeGraph:
+        async def aget_state(self, config):
+            return type("Snapshot", (), {"values": previous})()
+
+        async def ainvoke(self, graph_input, *, config):
+            captured["input"] = graph_input
+            return graph_input
+
+    monkeypatch.setattr(supervisor, "get_supervisor_graph", lambda: FakeGraph())
+
+    result = asyncio.run(
+        supervisor.run_supervisor("Use the above", "conversation")
+    )
+
+    assert captured["input"]["conversation_history"][-1]["user"] == (
+        "First question"
+    )
+    assert result["conversation_history"][-1]["assistant"] == "First answer"
+
+
+def test_explicit_memory_write_routes_to_research_with_prior_content(
+    monkeypatch,
+):
+    class UnexpectedRouter:
+        async def ainvoke(self, messages):
+            raise AssertionError("Memory route should bypass the LLM router")
+
+    monkeypatch.setattr(
+        supervisor,
+        "get_supervisor_router",
+        lambda: UnexpectedRouter(),
+    )
+    state = supervisor.new_task_state(
+        "将上述内容写入记忆库",
+        "conversation",
+        conversation_history=[
+            {
+                "turn_id": "previous-turn",
+                "user": "Summarize the paper",
+                "assistant": "A verified VME summary",
+            }
+        ],
+    )
+
+    result = asyncio.run(supervisor.supervisor_node(state))
+
+    assert result["next_agent"] == "research"
+    assert result["route_history"] == [
+        "supervisor->research(memory_write)"
+    ]
+    assert "add_to_db exactly once" in result["agent_instruction"]
+    assert "A verified VME summary" in result["agent_instruction"]
+
+
+def test_completed_memory_write_finishes_without_router(monkeypatch):
+    class UnexpectedRouter:
+        async def ainvoke(self, messages):
+            raise AssertionError("Completed memory write should finish directly")
+
+    monkeypatch.setattr(
+        supervisor,
+        "get_supervisor_router",
+        lambda: UnexpectedRouter(),
+    )
+    state = supervisor.new_task_state("save to memory", "conversation")
+    state["research_runs"] = 1
+    state["research_result"] = "Memory saved successfully."
+
+    result = asyncio.run(supervisor.supervisor_node(state))
+
+    assert result["next_agent"] == "finish"
+    assert result["final_response"] == "Memory saved successfully."
+    assert result["route_history"] == [
+        "supervisor->finish(memory_write_complete)"
+    ]
+
+
+def test_memory_query_is_not_misclassified_as_memory_write():
+    state = supervisor.new_task_state(
+        "请查询记忆库中有关 VME 的内容",
+        "conversation",
+    )
+
+    assert supervisor.is_memory_write_request(state) is False
+
+
 def test_local_pdf_summary_routes_to_research_without_llm(monkeypatch):
     class UnexpectedRouter:
         async def ainvoke(self, messages):

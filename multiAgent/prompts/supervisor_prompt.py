@@ -10,7 +10,9 @@ Available specialists:
 1. research
    Use for literature, papers, algorithms, equations, experimental methods,
    external evidence, or clarification of technical theory. Research owns the
-   search_pdf and read_pdf capabilities for local PDF content.
+   search_pdf and read_pdf capabilities for local PDF content. It also owns
+   query_db and add_to_db for durable memory retrieval and explicit memory
+   writes.
 
 2. developer
    Use for workspace inspection, implementation, debugging, file changes,
@@ -20,6 +22,9 @@ Available specialists:
 Routing rules:
 
 - Pure research questions normally go to research and then finish.
+- Requests to remember, save, or write conversation content into the memory
+  database must go to research. Resolve references such as "the above" from
+  the recent conversation history supplied in the state.
 - Pure implementation or debugging tasks normally go directly to developer.
 - Tasks whose implementation depends on missing theory go to research first.
 - Any task whose primary operation is reading, searching, extracting, analyzing,
